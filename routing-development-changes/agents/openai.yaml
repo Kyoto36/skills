@@ -1,0 +1,4 @@
+interface:
+  display_name: "开发变更分流"
+  short_description: "Classify and deliver self-contained development tasks"
+  default_prompt: "Use $routing-development-changes to classify and deliver this development request from the Skill-owned workflow contract."
