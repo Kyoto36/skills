@@ -72,7 +72,10 @@
     "progress_reporting": {
       "enabled": true,
       "stream_cli_output": true,
-      "sync_interval_seconds": 90
+      "mode": "milestone_with_timeout",
+      "milestone_prefix": "[MILESTONE]",
+      "silence_timeout_seconds": 600,
+      "watcher_script": "scripts/watch_milestone.py"
     }
   }
 }

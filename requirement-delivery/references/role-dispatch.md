@@ -37,7 +37,7 @@
   "base_command": "claude -p",
   "selection_mode": "auto_by_requirement_officer",
   "parameter_catalog": {
-    "models": ["sonnet", "opus", "haiku"],
+    "models": ["sonnet", "opus", "fable", "haiku"],
     "effort_levels": ["low", "medium", "high", "xhigh", "max"],
     "permission_modes": ["acceptEdits", "auto", "default", "plan"],
     "tunable_flags": {
@@ -127,19 +127,28 @@
 
 ---
 
-## 3. CLI 流式输出与定时进度同步
+## 3. CLI 流式输出、节点播报与超时兜底
 
-为避免外部 CLI（`claude -p` / `codex exec`）在后台长时间静默运行导致用户无法感知当前进展，遵循 `workflow.progress_reporting`（默认 `enabled: true`、`stream_cli_output: true`、`sync_interval_seconds: 90`）：
+为避免外部 CLI（`claude -p` / `codex exec`）静默盲跑或高频固定轮询刷屏，遵循 `workflow.progress_reporting`（`mode: "milestone_with_timeout"`、`milestone_prefix: "[MILESTONE]"`、`silence_timeout_seconds: 600`）：
 
 1. **强制开启流式输出（禁止静默盲跑）**
    - **`claude -p`**：默认附加 `--verbose --output-format stream-json`，实时输出工具调用与步骤事件；并且由于 `--add-dir` 为可变参数，**必须在 `--add-dir <dir>` 之后使用 `--` 分隔符**再传 prompt，防止 prompt 被误解析为目录参数。
    - **`codex exec`**：在多仓库组合父目录执行时默认附加 `--skip-git-repo-check`；需要实时结构化事件时附加 `--json`。若当前账号不支持目录中的 `-m {model}`，省略 `-m` 沿用本机 `~/.codex/config.toml` 默认模型，并在 `01-delivery-brief.md` / `01-requirement-spec.md` 与 Gate 1 如实记录。
-2. **定时向用户同步进展**
-   - 启动后台 CLI 任务后，主协调器通过 `schedule` 挂设一次间隔为 `sync_interval_seconds`（默认 **90 秒**）的定时唤醒，并将 `TimerCondition` 设为该后台任务的 `TaskId`（任务提前结束时自动取消定时器）。
-   - 每次定时器触发时：
-     1. 通过 `manage_task(status)` 与读取任务日志尾部流式事件，提取当前正在执行的工具、编辑/读取的文件或运行的测试步骤；
-     2. 结合目标仓库 `git status --short` 及产物目录最新文件时间戳，以 **2–4 行**简洁向用户播报当前进展；
-     3. 若任务仍在运行，继续挂设下一次 `schedule`（`TimerCondition` 仍绑定该 `TaskId`），直至任务完成。
+2. **官员节点输出 + 10 分钟无响应超时兜底**
+   - 调度 `claude -p` / `codex exec` 时，在 prompt 中要求官员仅在关键阶段切换或重要里程碑完成时（如：完成源码排查、完成生产代码修复、完成单测编写、完成全量/真机验证），单独输出一行：
+     `[MILESTONE] <阶段>: <一句话客观进展>`
+     （不要每次读文件或小编辑都输出，保持高信噪比）。
+   - 启动后台 CLI 任务后，主协调器在后台启动 [watch_milestone.py](../scripts/watch_milestone.py)（不设短间隔定时刷屏）：
+     ```bash
+     python3 <skill_dir>/scripts/watch_milestone.py \
+       --log "<task_log_path>" \
+       --offset <current_byte_offset> \
+       --timeout 600
+     ```
+   - 主协调器结束当前工具调用后等待：
+     - 若**主任务完成**，或监控返回 `{"event": "completed"}`：结束监控，直接验收产物并推进下一阶段；
+     - 若监控返回 **`{"event": "milestone"}`**：向用户简洁播报该里程碑（1–2 行），立即用返回的 `next_offset` 续挂 `watch_milestone.py`；
+     - 若监控返回 **`{"event": "timeout"}`**（超过 10 分钟 / `silence_timeout_seconds` 既未上报新节点也未结束）：主协调器结合 `recent_activity`、日志尾部与目标仓 `git status --short` 摘要向用户播报实际卡点或当前位置，判断是异常卡死（可处理/上报）还是大任务仍在正常推进（续挂 `watch_milestone.py`）。
 
 ---
 

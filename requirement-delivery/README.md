@@ -66,7 +66,8 @@ requirement-delivery/
 │       └── 06-requirement-acceptance.md
 └── scripts/
     ├── install.py                    # 交互式 / CLI 安装脚本（三角色多模式与参数目录）
-    └── install.sh                    # Shell 入口包装
+    ├── install.sh                    # Shell 入口包装
+    └── watch_milestone.py            # 流式日志节点监听与 10 分钟静音超时兜底脚本
 ```
 
 ## 安装与角色指定
@@ -95,4 +96,4 @@ requirement-delivery/
 - [x] **技术方案直接执行 + 执行期风险上报**：`02-tech-design.md` 不设前置审批；新发现风险经 `技术官 -> 需求官 -> 用户` 上报。
 - [x] **官方真机与自动化双验收**：内置 Web 浏览器、Android UI 自动化、iOS XCTest/XCUITest、鸿蒙/Flutter 测试套件验收规范。
 - [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
-- [x] **CLI 流式进度输出与定时同步**：调度 `claude`/`codex` 等外部 CLI 长任务时默认开启流式输出（`--verbose --output-format stream-json` / `--json`）并通过 `schedule` 定时向用户播报进度。
+- [x] **CLI 流式进度与节点+超时兜底**：调度 `claude`/`codex` 时开启流式输出，要求官员按关键节点输出 `[MILESTONE]`，并通过 `scripts/watch_milestone.py` 实现节点触发播报 + 10 分钟（`600s`）无响应超时兜底。

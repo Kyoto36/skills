@@ -33,7 +33,7 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
     "claude": {
         "base_command": "claude -p",
         "default_catalog": {
-            "models": ["sonnet", "opus", "haiku"],
+            "models": ["sonnet", "opus", "fable", "haiku"],
             "effort_levels": ["low", "medium", "high", "xhigh", "max"],
             "permission_modes": ["acceptEdits", "auto", "default", "plan"],
             "tunable_flags": {
