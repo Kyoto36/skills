@@ -1,0 +1,72 @@
+{
+  "schema_version": "0.3.0",
+  "roles": {
+    "requirement_officer": {
+      "title": "需求官",
+      "binding_type": "prompt_role",
+      "prompt_file": "roles/requirement-officer.md",
+      "selection_mode": "auto_by_requirement_officer",
+      "default_model": "inherit",
+      "parameter_catalog": {
+        "models": [
+          "flash_lite",
+          "flash",
+          "inherit",
+          "pro"
+        ],
+        "notes": "需求官可选模型池；默认 inherit，复杂需求分析可由主协调器或用户提升至 pro。"
+      },
+      "notes": ""
+    },
+    "tech_officer": {
+      "title": "技术官",
+      "binding_type": "prompt_role",
+      "prompt_file": "roles/tech-officer.md",
+      "selection_mode": "auto_by_requirement_officer",
+      "default_model": "inherit",
+      "parameter_catalog": {
+        "models": [
+          "flash_lite",
+          "flash",
+          "inherit",
+          "pro"
+        ],
+        "notes": "由需求官根据需求难度与复杂度动态选择。"
+      },
+      "notes": ""
+    },
+    "qa_officer": {
+      "title": "测试官",
+      "binding_type": "prompt_role",
+      "prompt_file": "roles/qa-officer.md",
+      "selection_mode": "auto_by_requirement_officer",
+      "default_model": "inherit",
+      "parameter_catalog": {
+        "models": [
+          "flash_lite",
+          "flash",
+          "inherit",
+          "pro"
+        ],
+        "notes": "由需求官根据需求难度与复杂度动态选择。"
+      },
+      "notes": ""
+    }
+  },
+  "workflow": {
+    "artifact_storage": "conversation_artifacts",
+    "artifact_subdir": "requirement-delivery",
+    "workspace_policy": {
+      "owner": "requirement_officer",
+      "default_location": "requirement_officer_cwd",
+      "multi_repo_support": true,
+      "dirty_workspace_action": "escalate_to_user",
+      "isolated_repo_selection": "confirm_with_user",
+      "commit_policy": "after_user_final_approval",
+      "cleanup_isolated_workspace": true
+    },
+    "enable_parallel_qa_case_authoring": true,
+    "loop_guard": "semantic_stall_detection",
+    "parameter_selection": "auto_by_requirement_officer"
+  }
+}

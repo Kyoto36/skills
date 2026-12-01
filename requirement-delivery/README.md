@@ -1,0 +1,95 @@
+# requirement-delivery
+
+三角色协同研发交付 Skill（**需求官 × 技术官 × 测试官**）：支持任意需求来源（文字、文档、飞书、Figma 等）、工作区安全管控与按需隔离、需求官按难度动态调配模型与 CLI 参数、官方真机/自动化双验收，以及终验确认后提交并清理隔离区。
+
+> **触发方式**：仅支持显式手动触发（不会在日常编码、提需求或看文档时自动激活）；需要走该流程时请明确指定使用 `requirement-delivery`。
+
+## 流程总览
+
+```mermaid
+flowchart TD
+    S0["Stage 0: 预检、输入获取与单仓/多仓扫描"] --> DIRTY{"有脏改动或用户要求隔离?"}
+    DIRTY -->|是| ISO["上报用户决定并确认隔离区纳入哪些仓库"]
+    DIRTY -->|否| S1["Stage 1: 需求官分析源码与业务"]
+    ISO --> S1
+    S1 -->|按需并发或串行| TECH_Q["咨询 技术官 (含提前识别风险)"]
+    S1 -->|按需并发或串行| QA_Q["咨询 测试官 (边界与可测性)"]
+    S1 -.->|仅业务不清时| GRILL["/grill-me 追问用户"]
+    TECH_Q --> S1
+    QA_Q --> S1
+    GRILL -.-> S1
+    S1 --> PARAM["需求官评定难度并选择技术官/测试官模型与参数"]
+    PARAM --> S2{"Stage 2 (Gate 1): 用户审查需求方案"}
+    S2 -->|不满意返工| S1
+    S2 -->|审查通过| S3A["Stage 3A: 技术官出技术文档并直接实现 (不commit)"]
+    S2 -->|审查通过| S3B["Stage 3B: 测试官编写官方真机/自动化用例"]
+    S3A -.->|执行期发现新风险| RISK["技术官 -> 需求官 -> 上报用户决策"]
+    RISK -.->|用户确认后| S3A
+    S3A --> S4["Stage 4: 技术官完成开发与自测"]
+    S4 --> S5{"Stage 5 (Gate 2): 测试官官方真机/自动化验收"}
+    S3B --> S5
+    S5 -->|未通过: 返工修复| S4
+    S5 -->|陷入僵局/缺设备| ESC["升级用户裁决"]
+    S5 -->|通过| S6{"Stage 6 (Gate 3): 需求官功能与视觉验收"}
+    S6 -->|未通过: 返工修复| S4
+    S6 -->|陷入僵局/阻断| ESC
+    S6 -->|通过| S7{"Stage 7 (Gate 4): 用户终验确认"}
+    S7 -->|确认无误| COMMIT["执行 git commit 并清理新建隔离区"]
+```
+
+## 目录结构
+
+```text
+requirement-delivery/
+├── SKILL.md                          # 主编排指令
+├── README.md                         # 说明文档与架构总览
+├── config/
+│   └── roles.example.json            # 三角色绑定与工作流策略模板 (schema 0.3.0)
+├── roles/
+│   ├── requirement-officer.md        # 需求官契约（含工作区管控、动态调参、功能验收与收尾）
+│   ├── tech-officer.md               # 技术官契约（风险前置/上报、直接执行、禁止私自 commit）
+│   └── qa-officer.md                 # 测试官契约（官方真机/自动化测试、目标驱动防死循环）
+├── references/
+│   ├── role-dispatch.md              # 三种绑定模式与按难度动态调参规范
+│   ├── verification-matrix.md        # 各端官方真机与自动化验收矩阵
+│   ├── workflow-state-machine.md     # 7 阶段状态机与防死循环熔断机制
+│   ├── collaboration-protocol.md     # 工作区管控、动态输入、跨角色问答与风险上报协议
+│   └── artifact-layout.md            # Conversation Artifacts 目录与 meta.json 规范
+├── resources/
+│   └── templates/                    # 精简高信噪比的 6 份标准产物模板
+│       ├── 01-requirement-spec.md
+│       ├── 02-tech-design.md
+       ├── 03-test-cases.md
+│       ├── 04-implementation-report.md
+│       ├── 05-qa-acceptance-report.md
+│       └── 06-requirement-acceptance.md
+└── scripts/
+    ├── install.py                    # 交互式 / CLI 安装脚本（三角色多模式与参数目录）
+    └── install.sh                    # Shell 入口包装
+```
+
+## 安装与角色指定
+
+安装时每位角色均可独立选择 `custom_agent`、`cli_tool`（`claude` / `codex` / `gemini` / `custom`）或 `prompt_role`，并保留模型与参数目录供需求官在运行时按需求难度自动选型：
+
+```bash
+# 交互式安装（推荐）
+./scripts/install.sh
+
+# 混合模式预览示例（不写入目标目录）
+./scripts/install.sh --dry-run --non-interactive \
+  --req-type custom_agent --req-agent my-pm-agent \
+  --tech-type cli_tool --tech-cli codex \
+  --qa-type cli_tool --qa-cli claude
+```
+
+## 已完成架构设计 (`v0.3.0`)
+
+- [x] **角色绑定与参数目录**：支持 `custom_agent` / `cli_tool` / `prompt_role`，并内置 `claude` / `codex` 真实非交互参数集。
+- [x] **动态按难度调参**：默认由需求官在 Stage 1 根据需求复杂度与目标官员参数目录决定当次模型与参数。
+- [x] **工作区与 Git 生命周期**：支持单仓与多仓库组合目录；默认复用需求官目录；有脏改动先上报用户，新建隔离区前先让用户确认纳入哪些仓库；全程不自动 commit；终验确认后逐仓 commit 并清理全部新建隔离区。
+- [x] **收敛式咨询与防死循环**：Stage 1 问答与 Stage 5/6 返工均不设固定上限，基于语义停滞检测熔断升级。
+- [x] **开放输入与 `/grill-me` 可跳过**：缺少权限或资料时主动向用户申请；Figma 优先 `FIGMA_TOKEN` REST API。
+- [x] **技术方案直接执行 + 执行期风险上报**：`02-tech-design.md` 不设前置审批；新发现风险经 `技术官 -> 需求官 -> 用户` 上报。
+- [x] **官方真机与自动化双验收**：内置 Web 浏览器、Android UI 自动化、iOS XCTest/XCUITest、鸿蒙/Flutter 测试套件验收规范。
+- [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
