@@ -41,8 +41,6 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
                 "effort": "--effort {effort}",
                 "permission_mode": "--permission-mode {permission_mode}",
                 "add_dir": "--add-dir {artifact_dir}",
-                "stream": "--verbose --output-format stream-json",
-                "prompt_separator": "--",
             },
         },
     },
@@ -59,8 +57,6 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
                 "effort": "-c model_reasoning_effort={effort}",
                 "sandbox": "-s {sandbox}",
                 "approval": "--approve-for-me",
-                "skip_git_repo_check": "--skip-git-repo-check",
-                "json_stream": "--json",
             },
         },
     },
@@ -267,6 +263,20 @@ def build_role_entry(
     else:
         raise ValueError(f"Unsupported binding_type: {binding_type}")
 
+    if role_key == "requirement_officer":
+        cli_doc_skill = getattr(args, "req_doc_skill", None)
+        if args.non_interactive:
+            doc_skill_raw = cli_doc_skill or ""
+        else:
+            doc_skill_raw = (
+                cli_doc_skill
+                if cli_doc_skill is not None
+                else prompt_value("外挂需求文档输出 Skill 路径 (可选，留空用内置模板)", "")
+            )
+        entry["doc_output_skill"] = (
+            str(Path(doc_skill_raw).expanduser()) if doc_skill_raw.strip() else ""
+        )
+
     entry["notes"] = ""
     if not args.non_interactive:
         print()
@@ -357,6 +367,11 @@ def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str)
         f"--{prefix}-models",
         help=f"Comma-separated candidate models for {role_title}'s parameter_catalog.",
     )
+    if prefix == "req":
+        group.add_argument(
+            "--req-doc-skill",
+            help="Optional path to an external requirement-doc output SKILL.md for 需求官.",
+        )
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

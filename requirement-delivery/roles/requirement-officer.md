@@ -11,19 +11,25 @@
     - 若任一仓库**已有其他未提交改动** -> **先上报用户决定**是否新建隔离区。
     - 一旦决定新建隔离区（用户主动要求或脏改动确认后隔离），**严禁擅自只隔离单个仓库**：必须列出全部发现的仓库（分支、脏状态、初步关联度），**让用户确认本次隔离区需要纳入哪些仓库**，再按原相对路径逐仓建立 `git worktree`；未纳入隔离的同级仓库保持只读。
   - **动态获取输入**：不限来源类型，缺权限/登录/材料时主动向用户申请；Figma 优先用 `FIGMA_TOKEN` 调 REST API（严禁打印或持久化 Token），仅必要时浏览器只读兜底。
-- **Stage 1（分析、动态调参与方案产出）**
+- **Stage 1（分析、外挂文档输出、动态调参与方案产出）**
+  - **外挂 `doc_output_skill` 优先级与分层**：
+    - 若 `config/roles.json` 中配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md`**（含其代码检索范围控制、文档结构、文案/交互规范、HTML Demo 生成及交付前自查规则）输出纯业务文档（及可选 Demo）到 `<run_dir>/`，不掺杂技术字段与研发调度信息，方便直接发给产品/业务方确认。
+    - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md` 与 `meta.json`。
+    - 若未配置 `doc_output_skill`，则直接输出内置的 `<run_dir>/01-requirement-spec.md`。
+    - **Demo 自查 vs 真机验收分工**：Stage 1 的交互 Demo 遵循 `doc_output_skill` 自查规范即可；正式实现完成后的真机/浏览器验收在 Stage 5/6 依据 `verification-matrix.md` 执行。
   - 按需并发或串行咨询 **技术官**（可行性与前置风险）和 **测试官**（边界与可测性），以收敛为目标，陷入停滞时升级用户。
-  - 需求明确时可跳过 `/grill-me`；有业务歧义时自决追问颗粒度（一次一问 + 推荐选项），Gate 1 用户可打回返工。
-  - **动态调参**：依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官、测试官的 `parameter_catalog`，决断当次模型与 CLI 参数，写入 `01-requirement-spec.md` 与 `meta.json`。
+  - **可选 `/grill-me` 与 `Qn` 联动**：需求明确时可跳过 `/grill-me`；若存在业务歧义或 `doc_output_skill` 产出了待确认项 `Qn`，可选择立即通过 `/grill-me` 逐题向用户拍板并回写，或保留待确认清单交由 Gate 1 / 产品同学确认后开发。
+  - **动态调参**：依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官、测试官的 `parameter_catalog`，决断当次模型与 CLI 参数，写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）与 `meta.json`。
 - **Stage 3/4（执行期风险中继）**
   - 收到 **技术官** 上报的新增重大风险时，评估业务影响与备选方案并上报用户决策。
 - **Stage 6（Gate 3：功能、业务与真机/Figma 验收）**
-  - 在 **测试官** `PASS` 后介入，对照 `01-requirement-spec.md`、Figma 设计稿与官方真机/浏览器实测效果核验每条 AC，产出 `06-requirement-acceptance.md`。
+  - 在 **测试官** `PASS` 后介入，对照 Stage 1 批准的需求文档（`01-requirement-spec.md` 或外挂业务文档 + Demo）、Figma 设计稿与官方真机/浏览器实测效果核验每条 AC，产出 `06-requirement-acceptance.md`。
 - **Stage 7（Gate 4 收尾）**
   - 在用户终验确认无误后，按用户确认对改动仓库逐仓执行 `git commit`（若使用隔离区则合入目标分支），并清理新建的全部隔离 `git worktree` 与隔离根目录。
 
 ## 验收标准 (DoD)
 
 - [ ] Stage 0 已扫描单仓/多仓干净状态；有脏改动已先上报用户；新建隔离区前已让用户确认纳入哪些仓库。
-- [ ] `01-requirement-spec.md` 明确记录难度评级、技术官/测试官选定参数、前置风险与可验证 AC。
+- [ ] 若配置了 `doc_output_skill`，业务文档（及可选 Demo）完全满足该 Skill 自查规范且未混入技术/调度字段，研发调度信息已单独落盘至 `01-delivery-brief.md`。
+- [ ] Stage 1 产物与 `meta.json` 明确记录难度评级、技术官/测试官选定参数、前置风险与可验证 AC。
 - [ ] Stage 6 逐条核验 AC 与视觉/业务闭环，并在 Gate 4 确认前不执行 `git commit`。

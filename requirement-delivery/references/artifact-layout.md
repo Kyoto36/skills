@@ -9,7 +9,10 @@
 └── requirement-delivery/
     └── <YYYYMMDD>-<feature-slug>/
         ├── meta.json                      # 工作区、调度参数、阶段状态与返工记录
-        ├── 01-requirement-spec.md         # 需求官：需求方案文档（含难度与调参决定，Gate 1）
+        ├── 01-requirement-spec.md         # [默认模式] 需求官：需求方案文档（Gate 1）
+        ├── <需求名称>.md                   # [外挂 doc_output_skill 模式] 纯业务需求文档
+        ├── <需求名称>-demo.html            # [外挂 doc_output_skill 模式，有界面变化时] 交互 Demo
+        ├── 01-delivery-brief.md           # [外挂 doc_output_skill 模式] 对内研发调度简报（Gate 1）
         ├── 02-tech-design.md              # 技术官：技术设计文档
         ├── 03-test-cases.md               # 测试官：官方真机/自动化测试用例文档
         ├── 04-implementation-report.md    # 技术官：实现与自测报告（uncommitted 状态）
@@ -71,7 +74,8 @@
   },
   "inputs": {
     "sources": [],
-    "figma_urls": []
+    "figma_urls": [],
+    "doc_output_skill": ""
   },
   "rework_history": [],
   "escalations": []

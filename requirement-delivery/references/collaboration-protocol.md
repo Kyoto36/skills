@@ -19,11 +19,12 @@
 2. **Figma 规则**：优先使用环境变量 `FIGMA_TOKEN` 调用 Figma REST API 获取节点尺寸、布局、间距、颜色、描边与资源元数据（**严禁打印、复制或持久化 `FIGMA_TOKEN`**）；仅在 REST API 无法满足时使用浏览器只读兜底并注明原因。
 3. **测试设备/环境申请**：若测试官或需求官按 [verification-matrix.md](./verification-matrix.md) 需要真机/模拟器或测试账号而当前环境不具备，立即向用户申请连接或授权。
 
-## 3. Stage 1 跨角色问答、`/grill-me` 与动态调参
+## 3. Stage 1 跨角色问答、外挂文档技能、`/grill-me` 与动态调参
 
-1. **跨角色问答**：需求官自主决定并发（独立问题）或串行（有依赖问题）咨询技术官与测试官，直到满足方案产出为止，同时负责语义停滞熔断。
-2. **`/grill-me` 可跳过**：需求已足够清晰时直接跳过；需要追问时由需求官自决颗粒度（一次一问 + 推荐选项），Gate 1 用户可打回返工。
-3. **动态调参**：需求官在 Stage 1 末尾依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官/测试官的 `parameter_catalog`，选定具体模型与 CLI 参数并写入 `01-requirement-spec.md` 与 `meta.json`（详见 [role-dispatch.md](./role-dispatch.md)）。
+1. **外挂 `doc_output_skill` 优先与输出分层**：若 `roles.requirement_officer.doc_output_skill` 已配置，需求官先读取该 `SKILL.md` 并遵循其规范生成纯业务文档（及可选 HTML Demo），同时把工作区、多仓隔离、动态调参与前置风险写入 `01-delivery-brief.md` 与 `meta.json`，避免研发字段污染业务文档。
+2. **跨角色问答**：需求官自主决定并发（独立问题）或串行（有依赖问题）咨询技术官与测试官，直到满足方案产出为止，同时负责语义停滞熔断。
+3. **`/grill-me` 可跳过与 `Qn` 联动**：需求已足够清晰时直接跳过；存在业务歧义或待确认项 `Qn` 时，由需求官决定通过 `/grill-me` 逐题拍板（一次一问 + 推荐选项），或保留 `Qn` 交由 Gate 1 / 产品同学确认。
+4. **动态调参**：需求官在 Stage 1 末尾依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官/测试官的 `parameter_catalog`，选定具体模型与 CLI 参数并写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）与 `meta.json`（详见 [role-dispatch.md](./role-dispatch.md)）。
 
 ## 4. 风险前置暴露与执行期上报协议
 

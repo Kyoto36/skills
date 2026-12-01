@@ -7,8 +7,8 @@
 | Stage | 名称 | Owner | 准入条件 (Entry Gate) | 核心产物 / 动作 | 通过流转 (PASS) | 打回/异常处理 (FAIL / ESCALATE) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Stage 0** | 预检、工作区配置与输入获取 | 主协调器 / 需求官 | `config/roles.json` 存在 | 扫描单仓/多仓并核查 `git status`、确定工作区（或按用户确认建多仓隔离区）、初始化 `meta.json` | 进入 Stage 1 | 缺少 `roles.json` -> 引导安装；有脏改动 -> **先上报用户**；需要建隔离区 -> **先让用户确认纳入哪些仓库**；缺输入权限 -> 向用户申请 |
-| **Stage 1** | 需求分析与参数决断 | 需求官 | Stage 0 完成 | `01-requirement-spec.md` + 难度评级与技术官/测试官参数选择 | 进入 Stage 2 | 技术/边界不清 -> 并发或串行问技术官/测试官；业务待定 -> 可选 `/grill-me` 问用户 |
-| **Stage 2** | **Gate 1: 用户方案审查** | **User** | `01-requirement-spec.md` 已生成（含前置风险、工作区方案与调参决定） | 用户审批意见 | 同步进入 Stage 3A & 3B | 用户不满意或需调整 -> 回到 Stage 1 返工 |
+| **Stage 1** | 需求分析与参数决断 | 需求官 | Stage 0 完成 | `01-requirement-spec.md`（或外挂 `doc_output_skill` 业务文档/Demo + `01-delivery-brief.md`）+ 难度评级与参数选择 | 进入 Stage 2 | 技术/边界不清 -> 并发或串行问技术官/测试官；业务待定 -> 可选 `/grill-me` 问用户或列待确认项 `Qn` |
+| **Stage 2** | **Gate 1: 用户方案审查** | **User** | Stage 1 方案与简报已生成（含前置风险、工作区方案与调参决定） | 用户/产品审批意见 | 同步进入 Stage 3A & 3B | 不满意或需调整 -> 回到 Stage 1 返工 |
 | **Stage 3A** | 技术方案与直接执行 | 技术官 | Gate 1 通过 | `02-tech-design.md` | 不设前置审批，直接进入 Stage 4 实现（在需求官指定工作区、使用选定参数） | 执行期发现新重大风险 -> 暂停受影响改动，经 `需求官 -> 用户` 上报确认 |
 | **Stage 3B** | 测试用例编写 | 测试官 | Gate 1 通过 | `03-test-cases.md`（含 [verification-matrix.md](./verification-matrix.md) 选定的官方测试方式） | 就绪，等待 Stage 4 完成 | 发现 AC 不可测或缺少真机/环境 -> 反馈需求官或向用户申请 |
 | **Stage 4** | 功能开发与自测 | 技术官 | `02-tech-design.md` 完成 | 仅在用户确认的工作区/隔离仓库内修改代码（**全仓库禁止自动 commit**）+ `04-implementation-report.md` | 进入 Stage 5 | 自测未过 -> 内部修复至构建/自测通过；发现新风险或需改动未纳入隔离的仓库 -> 经 `需求官 -> 用户` 上报 |

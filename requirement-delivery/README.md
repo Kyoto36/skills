@@ -56,10 +56,11 @@ requirement-delivery/
 │   ├── collaboration-protocol.md     # 工作区管控、动态输入、跨角色问答与风险上报协议
 │   └── artifact-layout.md            # Conversation Artifacts 目录与 meta.json 规范
 ├── resources/
-│   └── templates/                    # 精简高信噪比的 6 份标准产物模板
-│       ├── 01-requirement-spec.md
+│   └── templates/                    # 精简高信噪比的标准产物模板
+│       ├── 01-requirement-spec.md    # 默认需求方案模板
+│       ├── 01-delivery-brief.md      # 外挂 doc_output_skill 时的研发调度简报模板
 │       ├── 02-tech-design.md
-       ├── 03-test-cases.md
+│       ├── 03-test-cases.md
 │       ├── 04-implementation-report.md
 │       ├── 05-qa-acceptance-report.md
 │       └── 06-requirement-acceptance.md
@@ -76,16 +77,17 @@ requirement-delivery/
 # 交互式安装（推荐）
 ./scripts/install.sh
 
-# 混合模式预览示例（不写入目标目录）
+# 混合模式预览示例（含给需求官挂载外部需求文档输出 Skill）
 ./scripts/install.sh --dry-run --non-interactive \
   --req-type custom_agent --req-agent my-pm-agent \
+  --req-doc-skill /path/to/your-doc-output-skill/SKILL.md \
   --tech-type cli_tool --tech-cli codex \
   --qa-type cli_tool --qa-cli claude
 ```
 
 ## 已完成架构设计 (`v0.3.0`)
 
-- [x] **角色绑定与参数目录**：支持 `custom_agent` / `cli_tool` / `prompt_role`，并内置 `claude` / `codex` 真实非交互参数集。
+- [x] **角色绑定与参数目录**：支持 `custom_agent` / `cli_tool` / `prompt_role`，并内置 `claude` / `codex` 真实非交互参数集；需求官支持可选外挂 `doc_output_skill`（与 `01-delivery-brief.md` 分层解耦）。
 - [x] **动态按难度调参**：默认由需求官在 Stage 1 根据需求复杂度与目标官员参数目录决定当次模型与参数。
 - [x] **工作区与 Git 生命周期**：支持单仓与多仓库组合目录；默认复用需求官目录；有脏改动先上报用户，新建隔离区前先让用户确认纳入哪些仓库；全程不自动 commit；终验确认后逐仓 commit 并清理全部新建隔离区。
 - [x] **收敛式咨询与防死循环**：Stage 1 问答与 Stage 5/6 返工均不设固定上限，基于语义停滞检测熔断升级。
@@ -93,4 +95,3 @@ requirement-delivery/
 - [x] **技术方案直接执行 + 执行期风险上报**：`02-tech-design.md` 不设前置审批；新发现风险经 `技术官 -> 需求官 -> 用户` 上报。
 - [x] **官方真机与自动化双验收**：内置 Web 浏览器、Android UI 自动化、iOS XCTest/XCUITest、鸿蒙/Flutter 测试套件验收规范。
 - [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
-- [x] **CLI 流式进度输出与定时同步**：调度 `claude`/`codex` 等外部 CLI 长任务时默认开启流式输出（`--verbose --output-format stream-json` / `--json`）并通过 `schedule` 定时向用户播报进度。

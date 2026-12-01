@@ -5,6 +5,7 @@
       "title": "需求官",
       "binding_type": "prompt_role",
       "prompt_file": "roles/requirement-officer.md",
+      "doc_output_skill": "",
       "selection_mode": "auto_by_requirement_officer",
       "default_model": "inherit",
       "parameter_catalog": {
@@ -67,11 +68,6 @@
     },
     "enable_parallel_qa_case_authoring": true,
     "loop_guard": "semantic_stall_detection",
-    "parameter_selection": "auto_by_requirement_officer",
-    "progress_reporting": {
-      "enabled": true,
-      "stream_cli_output": true,
-      "sync_interval_seconds": 90
-    }
+    "parameter_selection": "auto_by_requirement_officer"
   }
 }

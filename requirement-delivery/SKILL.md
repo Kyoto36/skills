@@ -21,7 +21,7 @@ Coordinate a 7-stage delivery pipeline across three user-designated roles:
 
 1. **Load role bindings**: Read [roles.json](./config/roles.json) relative to this skill directory.
    - If missing, instruct the user to run [install.sh](./scripts/install.sh) (or `python3 scripts/install.py`) to designate each role's `binding_type` (`custom_agent`, `cli_tool`, or `prompt_role`) and `parameter_catalog`.
-   - Dispatch, dynamic parameter, CLI streaming output & periodic progress sync rules: [role-dispatch.md](./references/role-dispatch.md). When dispatching long-running external CLI officers (`claude` / `codex`), enable streaming output (`stream` / `--json`) and use `schedule` (with `TimerCondition` bound to the background task ID) to report progress to the user periodically.
+   - Dispatch & dynamic parameter rules: [role-dispatch.md](./references/role-dispatch.md).
 2. **Initialize Conversation Artifacts directory**:
    - Store all run artifacts in `<artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/`. See [artifact-layout.md](./references/artifact-layout.md).
 3. **Provision workspace (Owner: 需求官)**:
@@ -48,15 +48,15 @@ Full transitions, stall detection, risk escalation, and official verification ma
 
 1. **Stage 0 — Preflight, Workspace & Intake**: Load `config/roles.json`, provision workspace (checking dirty state), acquire inputs, initialize `<run_dir>/meta.json`.
 2. **Stage 1 — Requirement Analysis & Parameter Decision** (Owner: **需求官**):
-   - Analyze business scenario, codebase status, and optional Figma design.
+   - **Check pluggable `doc_output_skill`**: If `roles.requirement_officer.doc_output_skill` is configured in `config/roles.json`, read that `SKILL.md` first and follow its rules for analyzing the codebase and producing the pure business requirement document (+ optional interactive HTML Demo) in `<run_dir>/`. Place internal delivery metadata (workspace, multi-repo table, difficulty & dynamic parameter selection, upfront risks, QA boundaries) in `<run_dir>/01-delivery-brief.md` ([template](./resources/templates/01-delivery-brief.md)) + `meta.json` so business docs remain clean for stakeholder/PM review. If `doc_output_skill` is empty, use bundled `<run_dir>/01-requirement-spec.md` ([template](./resources/templates/01-requirement-spec.md)).
    - Autonomously consult **技术官** (feasibility, impact, upfront technical risks) and **测试官** (boundaries, testability) — concurrently or sequentially — until spec is clear (with semantic stall detection).
-   - **Optional `/grill-me`**: Skip if already clear; otherwise decide granularity autonomously and ask one unresolved business question at a time with a recommendation.
+   - **Optional `/grill-me`**: Skip if already clear; otherwise decide granularity autonomously and ask one unresolved business question (including prioritized `Qn` open questions from `doc_output_skill`) at a time with a recommendation — or keep unresolved `Qn` items for Gate 1 / PM sign-off.
    - **Dynamic parameter selection**: Rate requirement difficulty (`simple` / `standard` / `complex`) and select concrete models & CLI parameters for 技术官 and 测试官 from their `parameter_catalog`s in `config/roles.json` (unless `selection_mode` is `fixed`).
-   - Write `<run_dir>/01-requirement-spec.md` ([template](./resources/templates/01-requirement-spec.md)) and update `meta.json`.
+   - Update `meta.json` with Stage 1 output paths and dispatch decisions.
 3. **Stage 2 — Gate 1: User Spec Review** (Owner: **User**):
-   - Review `<run_dir>/01-requirement-spec.md` (including workspace mode, parameter choices, and surfaced technical risks). Loop back to Stage 1 on rejection; proceed on approval.
+   - Review Stage 1 outputs (`01-requirement-spec.md`, or `<business_doc>.md` + optional Demo + `01-delivery-brief.md`, including workspace mode, parameter choices, and surfaced technical risks). Loop back to Stage 1 on rejection; proceed on approval.
 4. **Stage 3 — Parallel Design & Test Authoring** (Owners: **技术官** & **测试官**):
-   - Dispatch both officers using the selected parameters in 需求官's workspace.
+   - Dispatch both officers using the selected parameters in 需求官's workspace, passing the approved Stage 1 spec outputs (`01-requirement-spec.md` or `<business_doc>.md` + `01-delivery-brief.md`).
    - **技术官** writes `<run_dir>/02-tech-design.md` ([template](./resources/templates/02-tech-design.md)) and proceeds directly to coding.
    - **测试官** concurrently writes `<run_dir>/03-test-cases.md` ([template](./resources/templates/03-test-cases.md)), selecting official real-device/automated test methods per [verification-matrix.md](./references/verification-matrix.md).
    - **Risk Escalation**: If **技术官** discovers new significant risks during design/coding, pause affected changes and escalate `技术官 -> 需求官 -> User`.
@@ -66,7 +66,7 @@ Full transitions, stall detection, risk escalation, and official verification ma
    - Execute `<run_dir>/03-test-cases.md` using official real-device / automated verification methods ([verification-matrix.md](./references/verification-matrix.md)) and write `<run_dir>/05-qa-acceptance-report.md` ([template](./resources/templates/05-qa-acceptance-report.md)).
    - Target-driven rework until tests pass (no fixed cap; escalate to user on semantic stall/oscillation/blocker/missing device).
 7. **Stage 6 — Gate 3: Requirement & Functional Acceptance** (Owner: **需求官**):
-   - Verify implemented behavior, business closure, and Figma/UI fidelity against `<run_dir>/01-requirement-spec.md`; write `<run_dir>/06-requirement-acceptance.md` ([template](./resources/templates/06-requirement-acceptance.md)).
+   - Verify implemented behavior, business closure, and Figma/UI/Demo fidelity against the approved Stage 1 spec (`01-requirement-spec.md` or `<business_doc>.md` + Demo); write `<run_dir>/06-requirement-acceptance.md` ([template](./resources/templates/06-requirement-acceptance.md)).
    - On `FAIL`, route gaps back to 技术官 (syncing 测试官 if cases were missed) and re-verify via Gate 2 -> Gate 3.
 8. **Stage 7 — Gate 4: Final User Acceptance, Commit & Cleanup** (Owner: **User** -> **需求官**):
    - Present all Conversation Artifacts (`01`–`06`) and per-repo code diffs to the user.
