@@ -93,3 +93,4 @@ requirement-delivery/
 - [x] **技术方案直接执行 + 执行期风险上报**：`02-tech-design.md` 不设前置审批；新发现风险经 `技术官 -> 需求官 -> 用户` 上报。
 - [x] **官方真机与自动化双验收**：内置 Web 浏览器、Android UI 自动化、iOS XCTest/XCUITest、鸿蒙/Flutter 测试套件验收规范。
 - [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
+- [x] **CLI 流式进度输出与定时同步**：调度 `claude`/`codex` 等外部 CLI 长任务时默认开启流式输出（`--verbose --output-format stream-json` / `--json`）并通过 `schedule` 定时向用户播报进度。

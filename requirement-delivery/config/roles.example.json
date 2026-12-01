@@ -67,6 +67,11 @@
     },
     "enable_parallel_qa_case_authoring": true,
     "loop_guard": "semantic_stall_detection",
-    "parameter_selection": "auto_by_requirement_officer"
+    "parameter_selection": "auto_by_requirement_officer",
+    "progress_reporting": {
+      "enabled": true,
+      "stream_cli_output": true,
+      "sync_interval_seconds": 90
+    }
   }
 }

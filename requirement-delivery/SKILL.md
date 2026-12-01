@@ -21,7 +21,7 @@ Coordinate a 7-stage delivery pipeline across three user-designated roles:
 
 1. **Load role bindings**: Read [roles.json](./config/roles.json) relative to this skill directory.
    - If missing, instruct the user to run [install.sh](./scripts/install.sh) (or `python3 scripts/install.py`) to designate each role's `binding_type` (`custom_agent`, `cli_tool`, or `prompt_role`) and `parameter_catalog`.
-   - Dispatch & dynamic parameter rules: [role-dispatch.md](./references/role-dispatch.md).
+   - Dispatch, dynamic parameter, CLI streaming output & periodic progress sync rules: [role-dispatch.md](./references/role-dispatch.md). When dispatching long-running external CLI officers (`claude` / `codex`), enable streaming output (`stream` / `--json`) and use `schedule` (with `TimerCondition` bound to the background task ID) to report progress to the user periodically.
 2. **Initialize Conversation Artifacts directory**:
    - Store all run artifacts in `<artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/`. See [artifact-layout.md](./references/artifact-layout.md).
 3. **Provision workspace (Owner: 需求官)**:
