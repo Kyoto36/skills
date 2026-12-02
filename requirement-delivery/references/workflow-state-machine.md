@@ -14,7 +14,17 @@
 | **Stage 4** | 功能开发与自测 | 技术官 | `02-tech-design.md` 完成 | 仅在用户确认的工作区/隔离仓库内修改代码（**全仓库禁止自动 commit**）+ `04-implementation-report.md` | 进入 Stage 5 | 自测未过 -> 内部修复至构建/自测通过；发现新风险或需改动未纳入隔离的仓库 -> 经 `需求官 -> 用户` 上报 |
 | **Stage 5** | **Gate 2: 测试官官方验收** | 测试官 | Stage 3B & Stage 4 均完成 | 按官方真机/自动化矩阵实测，产出 `05-qa-acceptance-report.md` | 进入 Stage 6 | `FAIL` -> 退回 Stage 4 修复并重新验收，直至满足测试；陷入僵局/缺设备则熔断升级用户 |
 | **Stage 6** | **Gate 3: 需求官功能验收** | 需求官 | Gate 2 (`PASS`) | 业务闭环与真机/Figma 还原核验，产出 `06-requirement-acceptance.md` | 进入 Stage 7 | `FAIL` -> 退回 Stage 4 修复（若用例遗漏同步补入 `03-test-cases.md`），重走 Gate 2 -> Gate 3 |
-| **Stage 7** | **Gate 4: 用户终验、提交与清理** | **User** -> 需求官 | Gate 2 & Gate 3 均 `PASS` | 汇总 Artifacts（`01`–`06`）与分仓库 diff；用户确认无误后逐仓 `git commit` 并清理新建的全部隔离 `worktree` 与根目录 | 流程结束 (`COMPLETED`) | 用户提出调整 -> 按性质路由至 Stage 1 或 Stage 4 |
+| **Stage 7** | **Gate 4: 用户终验、提交与三层清理** | **User** -> 需求官 | Gate 2 & Gate 3 均 `PASS` | 汇总产物与分仓 diff；用户确认后逐仓 `git commit`、执行三层清理（隔离 `worktree` + `temp_paths` + 过程性文档 `01-delivery-brief`/`02`–`06`），并将 `meta.json` 置为 `completed` | 流程结束 (`COMPLETED`) | 用户提出调整 -> 按性质路由至 Stage 1 或 Stage 4（由对应官员处理） |
+
+## 会话粘性与反越权规则
+
+1. **状态锁定**：一旦在当前对话创建 `<artifact_dir>/requirement-delivery/<run_id>/meta.json` 且 `current_stage` 既非 `completed` 也非 `aborted`，本对话进入**受控交付态**。
+2. **续轮自动路由**：用户后续发出的任何消息（即使未再提及 `requirement-delivery`、或经过 `/compact`），主协调器必须先读取该 `meta.json` 并继续按状态机执行：
+   - 审批通过 -> 进入下一阶段；
+   - 修改需求/方案 -> 回到 Stage 1（需求官）；
+   - 缺陷修复/补充改动 -> 回到 Stage 4（技术官 `--resume`）并重走 Stage 5（测试官 `resume`）与 Stage 6；
+   - 用户明确取消流程 -> 将 `meta.json.current_stage` 设为 `aborted` 并解除锁定。
+3. **禁止绕过**：锁定期间**严禁**主协调器或需求官直接修改业务源码，也**严禁**跳过技术官编码或测试官验收。
 
 ## 收敛与防死循环熔断机制
 

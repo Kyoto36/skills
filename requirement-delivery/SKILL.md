@@ -1,21 +1,33 @@
 ---
 name: requirement-delivery
 description: >-
-  EXPLICIT INVOCATION ONLY — do NOT auto-trigger for normal coding,
-  feature requests, doc reading, or Figma tasks. Activate ONLY when the
-  user explicitly asks to use the `requirement-delivery` skill or
-  explicitly requests the 需求官/技术官/测试官 tri-role delivery workflow.
+  EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger for normal
+  coding, feature requests, doc reading, or Figma tasks. Activate ONLY when the
+  user explicitly asks to use `requirement-delivery` (or the 需求官/技术官/测试官
+  tri-role workflow), OR automatically continue whenever the current
+  conversation already has an active (non-`completed`, non-`aborted`)
+  `<artifact_dir>/requirement-delivery/*/meta.json`.
   Orchestrates end-to-end tri-role requirement analysis, dynamic model/CLI
   selection, user spec review, implementation, real-device QA & product
-  acceptance, and post-approval git commit.
+  acceptance, and post-approval git commit + cleanup.
 ---
 
 # Requirement Delivery (`requirement-delivery`)
 
-> **Trigger Rule**: Activate **only when explicitly requested by the user** (do not auto-trigger on general requirement or coding prompts).
+> **Trigger Rule**: Do NOT auto-start a new run unless explicitly requested. **However, once a run has started in this conversation, stay locked inside this workflow until Stage 7 marks `meta.json` `completed` or the user explicitly cancels (`aborted`).**
 
 Coordinate a 7-stage delivery pipeline across three user-designated roles:
 **需求官** (`requirement_officer`), **技术官** (`tech_officer`), and **测试官** (`qa_officer`).
+
+## 0. Sticky Active Session & Anti-Bypass Iron Law
+
+Before handling ANY follow-up user message in a conversation:
+1. **Check active run state**: Look for `<artifact_dir>/requirement-delivery/*/meta.json` whose `current_stage` is NOT `"completed"` and NOT `"aborted"`.
+2. **Enforce workflow lock**: While an active run exists (even if the user does not repeat `requirement-delivery`, or after `/compact`):
+   - **NEVER** drop out of the tri-role workflow to "just edit code directly".
+   - **NEVER** let the main orchestrator or **需求官** directly write/modify business source code or bypass **技术官** / **测试官**.
+   - Route the user's message strictly through the state machine (`Gate 1` approval -> Stage 3; revision -> Stage 1; bugfix/follow-up code change -> Stage 4 via **技术官** + Stage 5 via **测试官**; explicit user cancellation -> set `current_stage = "aborted"`).
+   - Reuse recorded `cli_sessions` (`claude --resume` / `codex exec resume`) where appropriate instead of skipping officers.
 
 ## 1. Preflight: Role Config, Workspace Provisioning & Intake
 
@@ -69,6 +81,12 @@ Full transitions, stall detection, risk escalation, and official verification ma
 7. **Stage 6 — Gate 3: Requirement & Functional Acceptance** (Owner: **需求官**):
    - Verify implemented behavior, business closure, and Figma/UI/Demo fidelity against the approved Stage 1 spec (`01-requirement-spec.md` or `<business_doc>.md` + Demo); write `<run_dir>/06-requirement-acceptance.md` ([template](./resources/templates/06-requirement-acceptance.md)).
    - On `FAIL`, route gaps back to 技术官 (syncing 测试官 if cases were missed) and re-verify via Gate 2 -> Gate 3.
-8. **Stage 7 — Gate 4: Final User Acceptance, Commit & Cleanup** (Owner: **User** -> **需求官**):
-   - Present all Conversation Artifacts (`01`–`06`) and per-repo code diffs to the user.
-   - **Only after user confirms everything is good**: execute `git commit` per modified repository (merging/applying from isolated worktrees if used) and **clean up all newly created `git worktree`s and the isolated root directory**.
+8. **Stage 7 — Gate 4: Final User Acceptance, Commit & 3-Layer Cleanup** (Owner: **User** -> **需求官**):
+   - Present all Conversation Artifacts (`01`–`06`), per-repo code diffs, and the explicit 3-layer cleanup checklist in `06-requirement-acceptance.md` to the user.
+   - **Only after user confirms everything is good**:
+     1. Execute `git commit` per modified repository (merging/applying from isolated worktrees if used).
+     2. Execute **3-Layer Cleanup** per `workflow.cleanup_policy`:
+        - **Layer 1 (Isolated workspaces)**: Remove all newly created `git worktree`s, temporary isolated branches (after merge), and `<isolated_root>`.
+        - **Layer 2 (Temp/scratch paths)**: Remove all paths registered in `meta.json.temp_paths` (e.g., `/tmp/...` build copies/APKs/logs, `<artifact_dir>/scratch/` prompt files, intermediate screenshots/scripts).
+        - **Layer 3 (Process-only docs)**: Remove intermediate process files inside `<run_dir>/` (`01-delivery-brief.md`, `02-tech-design.md`, `03-test-cases.md`, `04-implementation-report.md`, `05-qa-acceptance-report.md`, `06-requirement-acceptance.md`, and temp subdirs `prompts/`/`logs/`/`screenshots/`), while retaining final business deliverables (`<需求名称>.md` + optional `<需求名称>-demo.html` when `keep_final_business_docs: true`, or `01-requirement-spec.md` unless user wants it removed too).
+     3. Verify clean `git status` across all touched repos, record `cleanup_summary` in `meta.json`, and set `meta.json.current_stage = "completed"` to unlock the conversation session.

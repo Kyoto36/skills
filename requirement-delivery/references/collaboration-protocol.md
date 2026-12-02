@@ -11,7 +11,10 @@
 3. **保持相对路径结构建隔离区**：
    - 根据用户确认的仓库列表，在独立隔离根目录 `<isolated_root>` 下按原相对路径逐仓创建 `git worktree`（例如 `<isolated_root>/app-flutter`、`<isolated_root>/backend-api`），确保多仓之间的相对路径引用保持兼容；未纳入隔离的同级仓库保持只读、不得修改。
 4. **严禁中途自动提交**：开发（Stage 4）、测试验收（Stage 5）、需求验收（Stage 6）全过程保持所有相关仓库未提交状态，方便用户核查完整 diff。
-5. **终验后按仓提交与完整清理**：仅在 **Gate 4 用户终验确认无误** 后，按用户确认对改动仓库逐仓执行 `git commit`（若使用了隔离区则合入目标分支），并**清理全部新建的 `git worktree` 及 `<isolated_root>`**。
+5. **终验后按仓提交与三层完整清理**：仅在 **Gate 4 用户终验确认无误** 后，按用户确认对改动仓库逐仓执行 `git commit`（若使用了隔离区则合入目标分支），并执行三层清理：
+   - 清理全部新建 `git worktree`、临时分支与 `<isolated_root>`；
+   - 清理 `meta.json.temp_paths` 登记的全部外部临时目录/文件（`/tmp/...`、`scratch/`、临时构建副本/APK/截图/prompt）；
+   - 清理过程性文档（`01-delivery-brief.md`、`02`–`06` 及临时子目录），保留最终业务需求文档/Demo（如配置保留）与标记为 `completed` 的 `meta.json`。
 
 ## 2. 动态多源输入与设备申请协议
 
@@ -36,6 +39,8 @@
 为避免每次启动 CLI 官员重复扫描全仓与重读大量无关文件导致耗时激增，交接遵循：
 1. **首轮 / 新会话精简载荷**：只列出精确的目标文件路径、关键行号、必读规范子集与禁止扫描的无关同级仓库；多仓库独立改动优先按仓拆分小步/并行派发，控制单次调用粒度。
 2. **续跑（`--resume` / `resume`）增量载荷**：同阶段或同仓返工时复用 `meta.json.cli_sessions` 中的 `session_id` / `thread_id`，prompt **仅传本轮新增 diff、具体缺陷 ID 或待重测用例 ID**，禁止要求官员重读历史全套文档。
+3. **临时路径强制登记**：任何角色或主协调器在任务过程中于目标仓库外创建的临时文件/目录（`/tmp/...` 构建副本、APK、日志、`<artifact_dir>/scratch/` prompt 文件、过程截图等），必须在交付报告或返回结果中显式列出，由主协调器/需求官写入 `meta.json.temp_paths` 供 Stage 7 闭环清理。
+4. **续轮反越权铁律**：只要当前会话存在未闭环（`current_stage` 非 `completed`/`aborted`）的 `meta.json`，用户后续发来的任何审批、纠偏、追改或补充测试消息，**严禁主协调器或需求官跳过状态机直接改业务代码**，必须按当前阶段路由给对应官员执行并走完验收。
 
 ```markdown
 - Run ID / Artifacts 目录: <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/

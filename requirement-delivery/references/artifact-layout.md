@@ -20,6 +20,15 @@
         └── 06-requirement-acceptance.md   # 需求官：需求功能验收报告与收尾清单（Gate 3）
 ```
 
+## 产物生命周期与闭环三层清理（Gate 4 `git commit` 确认后执行）
+
+| 层级 | 清理范围 | 终验提交后动作 (`cleanup_policy`) |
+| :--- | :--- | :--- |
+| **Layer 1：隔离工作区** | 全部新建的 `git worktree`、合入后的临时隔离分支、`<isolated_root>` | **自动清理**（`cleanup_isolated_workspace: true`） |
+| **Layer 2：外部临时路径** | 登记在 `meta.json.temp_paths` 中的 `/tmp/...`（构建副本/APK/日志）、`<artifact_dir>/scratch/` prompt/脚本、过程截图 | **自动清理**（`cleanup_temp_paths: true`） |
+| **Layer 3：过程性文档** | `<run_dir>/` 内的 `01-delivery-brief.md`、`02`–`06` 报告及临时子目录（`prompts/`、`logs/`、`screenshots/`） | **自动清理**（`cleanup_process_docs: true`） |
+| **保留产物（默认）** | 外挂模式产出的最终业务需求文档 `<需求名称>.md` + `<需求名称>-demo.html`（或按需保留 `01-requirement-spec.md`），以及标记 `current_stage: "completed"` 的 `meta.json` | **保留**（`meta.json` 作为解锁会话状态哨兵；`keep_final_business_docs: true`） |
+
 ## `meta.json` 结构示例
 
 ```json
@@ -90,6 +99,8 @@
     }
   },
   "rework_history": [],
-  "escalations": []
+  "escalations": [],
+  "temp_paths": [],
+  "cleanup_summary": null
 }
 ```

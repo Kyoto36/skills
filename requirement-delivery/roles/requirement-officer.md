@@ -24,8 +24,16 @@
   - 收到 **技术官** 上报的新增重大风险时，评估业务影响与备选方案并上报用户决策。
 - **Stage 6（Gate 3：功能、业务与真机/Figma 验收）**
   - 在 **测试官** `PASS` 后介入，对照 Stage 1 批准的需求文档（`01-requirement-spec.md` 或外挂业务文档 + Demo）、Figma 设计稿与官方真机/浏览器实测效果核验每条 AC，产出 `06-requirement-acceptance.md`。
-- **Stage 7（Gate 4 收尾）**
-  - 在用户终验确认无误后，按用户确认对改动仓库逐仓执行 `git commit`（若使用隔离区则合入目标分支），并清理新建的全部隔离 `git worktree` 与隔离根目录。
+- **Stage 7（Gate 4 收尾与三层清理）**
+  - 在 `06-requirement-acceptance.md` 第 4 节列出完整三层清理清单供用户终验确认；**严禁在未确认前自行清理或提交**。
+  - 在用户终验确认无误后：
+    1. 按用户确认对改动仓库逐仓执行 `git commit`（若使用隔离区则合入目标分支）；
+    2. 执行三层清理：移除全部新建隔离 `git worktree` / 临时分支 / 隔离根目录；删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等临时文件；删除过程性文档（`01-delivery-brief.md`、`02`–`06` 及临时子目录）；
+    3. 核查全部涉改仓库 `git status` 干净，保留最终业务需求文档/Demo，写入 `cleanup_summary` 并将 `meta.json.current_stage` 设为 `"completed"` 以解锁会话。
+
+## 协作红线（防越权）
+
+- **严禁直接写业务代码**：在流程进行期间（`meta.json` 未置为 `completed` / `aborted`），需求官与主协调器不得越过技术官直接修改业务源码，也不得跳过测试官验收。
 
 ## 验收标准 (DoD)
 
@@ -33,3 +41,4 @@
 - [ ] 若配置了 `doc_output_skill`，业务文档（及可选 Demo）完全满足该 Skill 自查规范且未混入技术/调度字段，研发调度信息已单独落盘至 `01-delivery-brief.md`。
 - [ ] Stage 1 产物与 `meta.json` 明确记录难度评级、技术官/测试官选定参数、前置风险与可验证 AC。
 - [ ] Stage 6 逐条核验 AC 与视觉/业务闭环，并在 Gate 4 确认前不执行 `git commit`。
+- [ ] Stage 7 提交后已完成三层清理并将 `meta.json.current_stage` 置为 `"completed"`。

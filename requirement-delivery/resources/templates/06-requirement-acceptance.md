@@ -20,9 +20,12 @@
 | :--- | :--- | :--- | :--- |
 | REQ-GAP-01 | | | |
 
-## 4. 交付用户终验与收尾清单
+## 4. 交付用户终验与收尾清理清单
 
-- **全链路产物目录**: `<run_dir>`（`01`–`06` + `meta.json`）
+- **全链路产物目录**: `<run_dir>`
 - **待用户终验确认后执行的收尾动作**:
   - [ ] 逐仓执行 `git commit`（列出仓库、目标分支与提交范围：`<repo -> branch: files>`）
-  - [ ] 清理全部新建隔离 `git worktree` 及隔离根目录（`是/否`，路径：`<isolated_root_or_none>`）
+  - [ ] **Layer 1 清理隔离工作区**：移除全部新建 `git worktree`、临时隔离分支及隔离根目录（`<isolated_root_or_none>`）
+  - [ ] **Layer 2 清理外部临时文件**：删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/`、prompt/截图/构建副本（列出实际路径：`<paths_or_none>`）
+  - [ ] **Layer 3 清理过程性文档**：删除 `<run_dir>/` 内的过程文件（`01-delivery-brief.md`、`02`–`06` 及 `prompts/`、`logs/`、`screenshots/` 等临时子目录）
+  - [ ] **保留归档并解锁会话**：保留最终业务需求文档/Demo（`<kept_docs>`），并将 `meta.json` 标记为 `current_stage: "completed"`

@@ -76,6 +76,17 @@
       "milestone_prefix": "[MILESTONE]",
       "silence_timeout_seconds": 600,
       "watcher_script": "scripts/watch_milestone.py"
+    },
+    "session_persistence": {
+      "sticky_until_completed": true,
+      "forbid_orchestrator_direct_code_edit": true
+    },
+    "cleanup_policy": {
+      "cleanup_isolated_workspace": true,
+      "cleanup_temp_paths": true,
+      "cleanup_process_docs": true,
+      "keep_final_business_docs": true,
+      "keep_completed_meta": true
     }
   }
 }
