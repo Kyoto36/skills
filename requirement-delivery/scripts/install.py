@@ -35,13 +35,15 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
         "default_catalog": {
             "models": ["sonnet", "opus", "fable", "haiku"],
             "effort_levels": ["low", "medium", "high", "xhigh", "max"],
-            "permission_modes": ["acceptEdits", "auto", "default", "plan"],
+            "permission_modes": ["acceptEdits", "auto", "bypassPermissions", "default", "plan"],
             "tunable_flags": {
                 "model": "--model {model}",
                 "effort": "--effort {effort}",
                 "permission_mode": "--permission-mode {permission_mode}",
+                "allowed_tools": "--allowedTools {allowed_tools}",
                 "add_dir": "--add-dir {artifact_dir}",
                 "stream": "--verbose --output-format stream-json",
+                "resume": "--resume {session_id}",
                 "prompt_separator": "--",
             },
         },
@@ -49,7 +51,7 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
     "codex": {
         "base_command": "codex exec",
         "default_catalog": {
-            "models": ["gpt-5.4", "gpt-5.4-mini", "o3"],
+            "models": ["default"],
             "reasoning_efforts": ["low", "medium", "high", "xhigh"],
             "sandbox_modes": ["workspace-write", "read-only", "danger-full-access"],
             "tunable_flags": {
@@ -60,7 +62,9 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
                 "sandbox": "-s {sandbox}",
                 "approval": "--approve-for-me",
                 "skip_git_repo_check": "--skip-git-repo-check",
+                "respect_system_proxy": "-c features.respect_system_proxy=true",
                 "json_stream": "--json",
+                "resume_subcommand": "codex exec resume {thread_id}",
             },
         },
     },

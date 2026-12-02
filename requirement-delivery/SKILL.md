@@ -56,8 +56,9 @@ Full transitions, stall detection, risk escalation, and official verification ma
 3. **Stage 2 — Gate 1: User Spec Review** (Owner: **User**):
    - Review Stage 1 outputs (`01-requirement-spec.md`, or `<business_doc>.md` + optional Demo + `01-delivery-brief.md`, including workspace mode, parameter choices, and surfaced technical risks). Loop back to Stage 1 on rejection; proceed on approval.
 4. **Stage 3 — Parallel Design & Test Authoring** (Owners: **技术官** & **测试官**):
-   - Dispatch both officers using the selected parameters in 需求官's workspace, passing the approved Stage 1 spec outputs (`01-requirement-spec.md` or `<business_doc>.md` + `01-delivery-brief.md`).
-   - **技术官** writes `<run_dir>/02-tech-design.md` ([template](./resources/templates/02-tech-design.md)) and proceeds directly to coding.
+   - Dispatch both officers using stage-and-difficulty-matched parameters in 需求官's workspace, passing **minimal targeted file lists** and the approved Stage 1 spec outputs (`01-requirement-spec.md` or `<business_doc>.md` + `01-delivery-brief.md`). Split independent multi-repo edits per repo when safe to avoid monolithic long turns.
+   - **Phased Session Reuse**: Record technical officer `session_id` and QA officer `thread_id` in `meta.json.cli_sessions`. Reuse `claude --resume` across Stage 3A -> 4 -> same-repo rework, and `codex exec resume` across Stage 3B -> Stage 5 incremental regression (sending incremental diffs/IDs only; reset cleanly when switching large repos or after major refactors).
+   - **技术官** writes `<run_dir>/02-tech-design.md` ([template](./resources/templates/02-tech-design.md)) and proceeds directly to coding with build/test commands explicitly permitted (`--allowedTools` or `auto`/`bypassPermissions` in isolated workspaces — never blind-edit without compile/test capability).
    - **测试官** concurrently writes `<run_dir>/03-test-cases.md` ([template](./resources/templates/03-test-cases.md)), selecting official real-device/automated test methods per [verification-matrix.md](./references/verification-matrix.md).
    - **Risk Escalation**: If **技术官** discovers new significant risks during design/coding, pause affected changes and escalate `技术官 -> 需求官 -> User`.
 5. **Stage 4 — Implementation & Self-Check** (Owner: **技术官**):

@@ -77,6 +77,18 @@
     "figma_urls": [],
     "doc_output_skill": ""
   },
+  "cli_sessions": {
+    "tech_officer": {
+      "session_id": null,
+      "scope": "",
+      "turn_count": 0
+    },
+    "qa_officer": {
+      "thread_id": null,
+      "scope": "",
+      "turn_count": 0
+    }
+  },
   "rework_history": [],
   "escalations": []
 }

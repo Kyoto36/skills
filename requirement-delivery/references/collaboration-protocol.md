@@ -31,14 +31,19 @@
 - **前置暴露**：技术官在 Stage 1 尽可能把架构、迁移、兼容性等重大风险前置写入 `01-requirement-spec.md`，在 Gate 1 随需求一并由用户确认。
 - **直接执行与上报链**：`02-tech-design.md` 出具后直接进入编码实现；若设计或编码阶段发现 Stage 1 未预见的重大新风险，技术官立即暂停受影响改动，经 **`技术官 -> 需求官 -> 用户`** 上报决策。
 
-## 5. 角色间标准交接载荷 (Handoff Contract)
+## 5. 角色间标准交接载荷与精简/增量原则 (Handoff Contract)
+
+为避免每次启动 CLI 官员重复扫描全仓与重读大量无关文件导致耗时激增，交接遵循：
+1. **首轮 / 新会话精简载荷**：只列出精确的目标文件路径、关键行号、必读规范子集与禁止扫描的无关同级仓库；多仓库独立改动优先按仓拆分小步/并行派发，控制单次调用粒度。
+2. **续跑（`--resume` / `resume`）增量载荷**：同阶段或同仓返工时复用 `meta.json.cli_sessions` 中的 `session_id` / `thread_id`，prompt **仅传本轮新增 diff、具体缺陷 ID 或待重测用例 ID**，禁止要求官员重读历史全套文档。
 
 ```markdown
 - Run ID / Artifacts 目录: <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/
 - 指定工作区路径与模式: <workspace_path> (default | isolated)
-- 当前 Stage: <Stage X>
-- 本次调度参数: <selected model / effort / flags>
-- 关联上游产物（绝对路径）: <01~05 文件路径>
-- 本次目标与约束: <明确动作、官方验证要求、禁止自动 commit、DoD>
+- 当前 Stage / 调度方式: <Stage X> (<new_session | resume: session_or_thread_id>)
+- 本次调度参数: <selected model / effort / permission / flags>
+- 精确目标范围: <仅限修改/核查的仓库与关键文件路径，禁止全仓盲扫>
+- 关联上游产物（绝对路径）: <首轮列出必读路径；续跑仅列本轮增量文件>
+- 本次目标与约束: <明确动作、构建/测试命令放行范围、禁止自动 commit、DoD>
 - 返工 / 升级上下文（如有）: <上轮 FAIL 原因或僵局说明>
 ```

@@ -39,17 +39,19 @@
   "parameter_catalog": {
     "models": ["sonnet", "opus", "fable", "haiku"],
     "effort_levels": ["low", "medium", "high", "xhigh", "max"],
-    "permission_modes": ["acceptEdits", "auto", "default", "plan"],
+    "permission_modes": ["acceptEdits", "auto", "bypassPermissions", "default", "plan"],
     "tunable_flags": {
       "model": "--model {model}",
       "effort": "--effort {effort}",
       "permission_mode": "--permission-mode {permission_mode}",
+      "allowed_tools": "--allowedTools {allowed_tools}",
       "add_dir": "--add-dir {artifact_dir}",
       "stream": "--verbose --output-format stream-json",
+      "resume": "--resume {session_id}",
       "prompt_separator": "--"
     }
   },
-  "role_contract": "roles/qa-officer.md",
+  "role_contract": "roles/tech-officer.md",
   "notes": ""
 }
 ```
@@ -58,13 +60,13 @@
 
 ```json
 {
-  "title": "技术官",
+  "title": "测试官",
   "binding_type": "cli_tool",
   "cli_preset": "codex",
   "base_command": "codex exec",
   "selection_mode": "auto_by_requirement_officer",
   "parameter_catalog": {
-    "models": ["gpt-5.4", "gpt-5.4-mini", "o3"],
+    "models": ["default"],
     "reasoning_efforts": ["low", "medium", "high", "xhigh"],
     "sandbox_modes": ["workspace-write", "read-only", "danger-full-access"],
     "tunable_flags": {
@@ -75,10 +77,12 @@
       "sandbox": "-s {sandbox}",
       "approval": "--approve-for-me",
       "skip_git_repo_check": "--skip-git-repo-check",
-      "json_stream": "--json"
+      "respect_system_proxy": "-c features.respect_system_proxy=true",
+      "json_stream": "--json",
+      "resume_subcommand": "codex exec resume {thread_id}"
     }
   },
-  "role_contract": "roles/tech-officer.md",
+  "role_contract": "roles/qa-officer.md",
   "notes": ""
 }
 ```
@@ -112,22 +116,41 @@
 
 ---
 
-## 2. 需求官按任务难度动态决断参数
+## 2. 需求官按阶段 × 难度精细调参
 
-当角色配置 `selection_mode = "auto_by_requirement_officer"` 时，**需求官在 Stage 1 末尾**结合当前需求的复杂度、涉及模块数量、跨端/架构风险与外部依赖，评定需求难度并从对应官员的 `parameter_catalog` 中选定当次执行参数（若安装时用户设为 `fixed`，则尊重用户固定配置）：
+当角色配置 `selection_mode = "auto_by_requirement_officer"` 时，**需求官在 Stage 1 末尾**结合当前需求的复杂度、涉及模块数量与风险，按**“阶段 + 难度”**为对应官员选定参数（避免轻量阶段全程高配高推理造成严重耗时，同时防止权限拦截构建引发盲改返工）：
 
-| 需求难度 | 典型特征 | 技术官参数倾向 | 测试官参数倾向 |
+| 需求难度 | Stage 1 咨询 / Stage 3B 用例 / 局部小修 | Stage 3A+4 核心编码（技术官） | Stage 5 验收（测试官） |
 | :--- | :--- | :--- | :--- |
-| **`simple`** | 单模块小改、文案/样式微调、明确的单接口改动 | 轻量模型 + `low`/`medium` effort | 轻量模型 + `low`/`medium` effort |
-| **`standard`** | 常规业务功能、跨 2–4 个模块、前后端联调、常规 UI 还原 | 均衡主力模型 + `medium`/`high` effort | 均衡主力模型 + `medium` effort |
-| **`complex`** | 核心架构重构、多端联动、复杂状态机/并发/数据迁移、高风险变更 | 高能力旗舰模型 + `high`/`xhigh` effort | 高能力模型 + `high` effort（强化边界与真机全量回归） |
+| **`simple`** | `sonnet` + `low`/`medium` effort；Codex `low` | `sonnet` + `medium` effort | Codex `low`/`medium` effort |
+| **`standard`** | `sonnet` + `medium` effort；Codex `medium` | `sonnet` + `medium`/`high` effort（单仓或按仓拆分子任务） | Codex `medium` effort |
+| **`complex`** | `sonnet` + `high` effort；Codex `medium` | `opus`/`fable` + `high` effort（多仓无写冲突时**按仓拆分并行**，避免单次巨型调用） | Codex `high` effort（疑难跨端根因排查） |
 
+- **Claude 非交互构建/测试权限铁律**：Stage 4 编码实现**严禁在会拦截构建/单测命令**（如 `./gradlew`、`xcodebuild`、`flutter`、`npm test`、`pytest`）的权限下盲改。必须使用 `--allowedTools` 显式放行当前仓库的构建、测试及只读 git 命令，或在已隔离工作区使用 `--permission-mode auto` / `bypassPermissions`（同时在 prompt 中重申严禁 `git commit` / `git push`）。
+- **Codex 参数与代理铁律**：
+  1. 当 `parameter_catalog.models` 为 `["default"]` 时**省略 `-m`**，直接使用本机 `~/.codex/config.toml` 当前有效模型，避免传不支持的模型名导致 `exit=1` 失败重试；
+  2. **每次调用必须显式传入 `-c model_reasoning_effort=<low|medium|high|xhigh>`**，防止继承全局 `ultra` 导致轻量/常规任务耗时翻倍；
+  3. 若本机 `~/.codex/config.toml` 未开启 `features.respect_system_proxy = true`，附加 `-c features.respect_system_proxy=true`，避免 WebSocket 直连失败重连 5 次。
 - **透明记录**：需求官必须将最终选定的**难度评级、每位官员的模型/CLI 参数及理由**写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）与 `meta.json`，并在 Gate 1 一并接受用户审查。
-- **模型标识透明原则**：当使用 CLI 别名（如 `claude` 的 `sonnet` / `opus` / `haiku`）或因账号限制回退至本机配置文件默认模型（如 `~/.codex/config.toml`）时，需求官应在 Gate 1 向用户清晰说明该别名/配置对应的来源与回退原因（或在 `roles.json` 中直接指定完整模型 ID）。
+- **模型标识透明原则**：当使用 CLI 别名（如 `claude` 的 `sonnet` / `opus` / `fable` / `haiku`）或沿用本机配置文件默认模型（如 `~/.codex/config.toml`）时，需求官应在 Gate 1 向用户清晰说明该别名/配置对应的来源（或在 `roles.json` 中直接指定完整模型 ID）。
 
 ---
 
-## 3. CLI 流式输出、节点播报与超时兜底
+## 3. 分阶段 CLI 会话复用（Phased Session Reuse）
+
+为兼顾**执行速度（命中 Prompt Cache、免除重复读仓）**与**判断准确度（避免超长上下文污染与偏见）**，采用**分阶段混合复用策略**，并将当前会话 ID 记录到 `meta.json` 的 `cli_sessions` 中：
+
+| 阶段范围 | 官员 | 会话策略 | 触发重置新会话的边界 |
+| :--- | :--- | :--- | :--- |
+| **Stage 1（只读咨询）** | 技术官 / 测试官 | **独立短会话**，用完即弃 | 不把咨询探索噪音带入 Stage 3/4 编码 |
+| **Stage 3A + 4 + 同端返工** | 技术官（`claude -p`） | 捕获首轮 JSON 中的 `session_id`；同端返工用 `claude -p --resume <session_id> ...` 续跑 | 切换另一独立大仓库、或上下文明显膨胀时重置新会话 |
+| **Stage 3B + Stage 5 同轮回归** | 测试官（`codex exec`） | 捕获首轮 `thread.started.thread_id`；同轮小修后增量回归用 `codex exec resume <thread_id> ...` 续跑 | 经历大范围重构后的终验、或上下文过长出现漏检倾向时新开干净会话 |
+
+- **续跑 Handoff 铁律**：使用 `--resume` / `resume` 续跑时，prompt **只传增量信息**（本轮修复 diff、具体缺陷 ID 或待重测用例 ID），**禁止**让官员重新通读 `SKILL.md`、模板和无关仓库。
+
+---
+
+## 4. CLI 流式输出、节点播报与超时兜底
 
 为避免外部 CLI（`claude -p` / `codex exec`）静默盲跑或高频固定轮询刷屏，遵循 `workflow.progress_reporting`（`mode: "milestone_with_timeout"`、`milestone_prefix: "[MILESTONE]"`、`silence_timeout_seconds: 600`）：
 
@@ -152,7 +175,7 @@
 
 ---
 
-## 4. 需求官可选外挂文档输出技能 (`doc_output_skill`)
+## 5. 需求官可选外挂文档输出技能 (`doc_output_skill`)
 
 - `roles.requirement_officer.doc_output_skill` 可配置为本机任意外部需求文档输出 Skill 的 `SKILL.md` 绝对路径（安装时通过 `--req-doc-skill` 指定，也可留空）。
 - **生效机制**：配置非空时，需求官在 Stage 1 先读取该 `SKILL.md` 并严格按其规范生成纯业务文档及交互原型；同时把对内工作区、多仓隔离、动态调参与风险信息单独写入 `01-delivery-brief.md`，保持对外业务文档纯净、公有 Skill 仓库通用脱敏。
