@@ -98,4 +98,5 @@ requirement-delivery/
 - [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
 - [x] **CLI 流式进度与节点+超时兜底**：调度 `claude`/`codex` 时开启流式输出，要求官员按关键节点输出 `[MILESTONE]`，并通过 `scripts/watch_milestone.py` 实现节点触发播报 + 10 分钟（`600s`）无响应超时兜底。
 - [x] **分阶段会话复用与提速优化**：Stage 3–5 支持 `claude --resume` / `codex exec resume` 增量续跑、阶段×难度精细调参、构建权限前置放行及 Codex 代理零重连兜底。
-- [x] **会话粘性与闭环三层清理**：进行中的交付流程自动锁定三官协同（不跳过官员直接改代码）；终验 `git commit` 后自动清理隔离工作区、`temp_paths` 临时文件及过程性文档，保留最终业务文档与 `completed` 状态哨兵。
+- [x] **会话粘性与闭环三层清理**：进行中的交付流程自动锁定三官协同（不跳过官员直接改代码）；终验 `git commit` 后自动清理隔离工作区、`temp_paths` 临时文件及过程性文档，保留最终业务文档与 `completed` 状态哨兵（异常中止 `aborted` 同理清理）。
+- [x] **闭环加固与 `simple` 快车道**：支持 `simple` 需求快车道（跳过不必要咨询、合入简化设计、合并 QA 编写与实测）、多仓库分键 `cli_sessions`、轻量 CLI Profile 加速、`codex exec resume` 参数兼容与 `watch_milestone.py --pid` 崩溃秒级感知。

@@ -28,6 +28,7 @@
 | **Layer 2：外部临时路径** | 登记在 `meta.json.temp_paths` 中的 `/tmp/...`（构建副本/APK/日志）、`<artifact_dir>/scratch/` prompt/脚本、过程截图 | **自动清理**（`cleanup_temp_paths: true`） |
 | **Layer 3：过程性文档** | `<run_dir>/` 内的 `01-delivery-brief.md`、`02`–`06` 报告及临时子目录（`prompts/`、`logs/`、`screenshots/`） | **自动清理**（`cleanup_process_docs: true`） |
 | **保留产物（默认）** | 外挂模式产出的最终业务需求文档 `<需求名称>.md` + `<需求名称>-demo.html`（或按需保留 `01-requirement-spec.md`），以及标记 `current_stage: "completed"` 的 `meta.json` | **保留**（`meta.json` 作为解锁会话状态哨兵；`keep_final_business_docs: true`） |
+| **异常中止 (`aborted`)** | 任一阶段取消流程时，按用户确认丢弃未提交改动后，同样清理 Layer 1–3，并将 `meta.json` 置为 `"aborted"` | **闭环清理并解锁会话** |
 
 ## `meta.json` 结构示例
 
@@ -88,14 +89,16 @@
   },
   "cli_sessions": {
     "tech_officer": {
-      "session_id": null,
-      "scope": "",
-      "turn_count": 0
+      "default": {
+        "session_id": null,
+        "turn_count": 0
+      }
     },
     "qa_officer": {
-      "thread_id": null,
-      "scope": "",
-      "turn_count": 0
+      "default": {
+        "thread_id": null,
+        "turn_count": 0
+      }
     }
   },
   "rework_history": [],

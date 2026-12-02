@@ -14,16 +14,23 @@
 | **Stage 4** | 功能开发与自测 | 技术官 | `02-tech-design.md` 完成 | 仅在用户确认的工作区/隔离仓库内修改代码（**全仓库禁止自动 commit**）+ `04-implementation-report.md` | 进入 Stage 5 | 自测未过 -> 内部修复至构建/自测通过；发现新风险或需改动未纳入隔离的仓库 -> 经 `需求官 -> 用户` 上报 |
 | **Stage 5** | **Gate 2: 测试官官方验收** | 测试官 | Stage 3B & Stage 4 均完成 | 按官方真机/自动化矩阵实测，产出 `05-qa-acceptance-report.md` | 进入 Stage 6 | `FAIL` -> 退回 Stage 4 修复并重新验收，直至满足测试；陷入僵局/缺设备则熔断升级用户 |
 | **Stage 6** | **Gate 3: 需求官功能验收** | 需求官 | Gate 2 (`PASS`) | 业务闭环与真机/Figma 还原核验，产出 `06-requirement-acceptance.md` | 进入 Stage 7 | `FAIL` -> 退回 Stage 4 修复（若用例遗漏同步补入 `03-test-cases.md`），重走 Gate 2 -> Gate 3 |
-| **Stage 7** | **Gate 4: 用户终验、提交与三层清理** | **User** -> 需求官 | Gate 2 & Gate 3 均 `PASS` | 汇总产物与分仓 diff；用户确认后逐仓 `git commit`、执行三层清理（隔离 `worktree` + `temp_paths` + 过程性文档 `01-delivery-brief`/`02`–`06`），并将 `meta.json` 置为 `completed` | 流程结束 (`COMPLETED`) | 用户提出调整 -> 按性质路由至 Stage 1 或 Stage 4（由对应官员处理） |
+| **Stage 7** | **Gate 4: 用户终验、提交与三层清理** | **User** -> 需求官 | Gate 2 & Gate 3 均 `PASS` | 汇总产物与分仓 diff；用户确认后逐仓 `git commit`（若合入隔离区遇到冲突先暂停上报用户解决，解决前不删隔离区）、执行三层清理（隔离 `worktree` + `temp_paths` + 过程性文档），并将 `meta.json` 置为 `completed` | 流程结束 (`COMPLETED`) | 用户提出调整 -> 按性质路由至 Stage 1 或 Stage 4（由对应官员处理） |
 
-## 会话粘性与反越权规则
+## `simple` 轻量快车道（Fast-Track）
+
+当需求官在 Stage 1 评定难度为 `simple` 且经 Gate 1 用户同意启用快车道（`workflow.fast_track_for_simple`）时，允许精简外部 CLI 冷启动次数：
+1. **Stage 1 按需咨询**：需求官已通过源码确认清楚且无架构风险时，**跳过**外部技术官/测试官咨询，直接出方案与精准文件/行号列表；
+2. **Stage 3A+4 合并**：免写独立 `02-tech-design.md`，技术官直接在 `04-implementation-report.md` 附 5 行简述并编码自测；
+3. **Stage 3B+5 合并**：免单独提前起 Codex 写用例，等技术官开发完成后**单次**调用测试官补齐验收项、执行实测并输出 `05-qa-acceptance-report.md`。
+
+## 会话粘性、反越权与异常中止闭环
 
 1. **状态锁定**：一旦在当前对话创建 `<artifact_dir>/requirement-delivery/<run_id>/meta.json` 且 `current_stage` 既非 `completed` 也非 `aborted`，本对话进入**受控交付态**。
 2. **续轮自动路由**：用户后续发出的任何消息（即使未再提及 `requirement-delivery`、或经过 `/compact`），主协调器必须先读取该 `meta.json` 并继续按状态机执行：
    - 审批通过 -> 进入下一阶段；
    - 修改需求/方案 -> 回到 Stage 1（需求官）；
    - 缺陷修复/补充改动 -> 回到 Stage 4（技术官 `--resume`）并重走 Stage 5（测试官 `resume`）与 Stage 6；
-   - 用户明确取消流程 -> 将 `meta.json.current_stage` 设为 `aborted` 并解除锁定。
+   - **异常中止 (`aborted`) 清理闭环**：用户在任一阶段明确取消流程时，先向用户确认是否丢弃未提交改动，随后统一清理已建隔离 `git worktree` / `<isolated_root>`、`meta.json.temp_paths` 与过程性文档，最后将 `meta.json.current_stage` 设为 `"aborted"` 解锁会话。
 3. **禁止绕过**：锁定期间**严禁**主协调器或需求官直接修改业务源码，也**严禁**跳过技术官编码或测试官验收。
 
 ## 收敛与防死循环熔断机制

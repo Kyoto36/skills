@@ -8,8 +8,8 @@
 
 - **Stage 1（协助边界分析）**
   - 补充空值/极值/并发/幂等/权限/异常网络/历史兼容等边界条件，协助将 AC 转化为可验证测试项。
-- **Stage 3（并行编写测试用例）**
-  - 基于已通过的 `01-requirement-spec.md` 编写 `<run_dir>/03-test-cases.md`，并探测目标平台环境，明确本次采用的官方实测工具链：
+- **Stage 3（并行编写测试用例；`simple` 快车道可与 Stage 5 合并）**
+  - 常规流程下，基于已通过的 `01-requirement-spec.md`（或外挂业务文档）编写 `<run_dir>/03-test-cases.md`，并探测目标平台环境，明确本次采用的官方实测工具链（若启用 `simple` 快车道，则等开发完成后单次并入 Stage 5 执行并输出报告）：
     - Web：浏览器自动化（Browser subagent / Chrome DevTools / Playwright）
     - Android：官方 UI 自动化（Espresso / UI Automator / `connectedAndroidTest` + `adb`）
     - iOS：官方 XCTest / XCUITest（`xcodebuild test`）

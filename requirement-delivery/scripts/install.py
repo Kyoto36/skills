@@ -61,10 +61,11 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
                 "effort": "-c model_reasoning_effort={effort}",
                 "sandbox": "-s {sandbox}",
                 "approval": "--approve-for-me",
+                "profile": "-p {profile}",
                 "skip_git_repo_check": "--skip-git-repo-check",
                 "respect_system_proxy": "-c features.respect_system_proxy=true",
                 "json_stream": "--json",
-                "resume_subcommand": "codex exec resume {thread_id}",
+                "resume_subcommand": "cd {workspace_dir} && codex exec resume {thread_id} --skip-git-repo-check --json",
             },
         },
     },
@@ -160,6 +161,7 @@ def build_role_entry(
     cli_prompt = getattr(args, f"{prefix}_prompt")
     cli_model = getattr(args, f"{prefix}_model")
     cli_models = getattr(args, f"{prefix}_models")
+    cli_profile = getattr(args, f"{prefix}_profile")
 
     default_type = str(existing_cfg.get("binding_type", "prompt_role"))
     if args.non_interactive:
@@ -245,6 +247,16 @@ def build_role_entry(
         entry["selection_mode"] = "auto_by_requirement_officer" if model_choice == "auto" else "fixed"
         if model_choice != "auto":
             entry["fixed_model"] = model_choice
+        if args.non_interactive:
+            profile_choice = (cli_profile or "").strip()
+        else:
+            profile_choice = (
+                cli_profile
+                if cli_profile is not None
+                else prompt_value("轻量 CLI Profile 名称 (可选，如仅 CLI 使用的精简配置，留空默认)", "")
+            ).strip()
+        if profile_choice:
+            entry["default_profile"] = profile_choice
         entry["parameter_catalog"] = catalog
         entry["role_contract"] = default_prompt
 
@@ -374,6 +386,10 @@ def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str)
     group.add_argument(
         f"--{prefix}-models",
         help=f"Comma-separated candidate models for {role_title}'s parameter_catalog.",
+    )
+    group.add_argument(
+        f"--{prefix}-profile",
+        help=f"Optional CLI profile name for {role_title} (when binding_type=cli_tool).",
     )
     if prefix == "req":
         group.add_argument(

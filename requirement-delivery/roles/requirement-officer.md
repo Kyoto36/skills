@@ -17,19 +17,19 @@
     - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md` 与 `meta.json`。
     - 若未配置 `doc_output_skill`，则直接输出内置的 `<run_dir>/01-requirement-spec.md`。
     - **Demo 自查 vs 真机验收分工**：Stage 1 的交互 Demo 遵循 `doc_output_skill` 自查规范即可；正式实现完成后的真机/浏览器验收在 Stage 5/6 依据 `verification-matrix.md` 执行。
-  - 按需并发或串行咨询 **技术官**（可行性与前置风险）和 **测试官**（边界与可测性），以收敛为目标，陷入停滞时升级用户。
+  - **按需咨询与快车道**：仅在存在架构不确定性或复杂边界时才并发/串行咨询 **技术官** 和 **测试官**；若需求为 `simple` 且源码已清晰，可跳过 Stage 1 外部咨询并在 Gate 1 提议启用 `simple` 快车道。
   - **可选 `/grill-me` 与 `Qn` 联动**：需求明确时可跳过 `/grill-me`；若存在业务歧义或 `doc_output_skill` 产出了待确认项 `Qn`，可选择立即通过 `/grill-me` 逐题向用户拍板并回写，或保留待确认清单交由 Gate 1 / 产品同学确认后开发。
-  - **动态调参**：依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官、测试官的 `parameter_catalog`，决断当次模型与 CLI 参数，写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）与 `meta.json`。
+  - **动态调参与精准交接**：依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官、测试官的 `parameter_catalog`（含可选 `default_profile`），决断当次模型与 CLI 参数，并将 Stage 1 已查明的文件路径与行号清单写入交接，避免下游重复扫仓。
 - **Stage 3/4（执行期风险中继）**
   - 收到 **技术官** 上报的新增重大风险时，评估业务影响与备选方案并上报用户决策。
 - **Stage 6（Gate 3：功能、业务与真机/Figma 验收）**
   - 在 **测试官** `PASS` 后介入，对照 Stage 1 批准的需求文档（`01-requirement-spec.md` 或外挂业务文档 + Demo）、Figma 设计稿与官方真机/浏览器实测效果核验每条 AC，产出 `06-requirement-acceptance.md`。
-- **Stage 7（Gate 4 收尾与三层清理）**
+- **Stage 7（Gate 4 收尾与三层清理，含 `aborted` 保护）**
   - 在 `06-requirement-acceptance.md` 第 4 节列出完整三层清理清单供用户终验确认；**严禁在未确认前自行清理或提交**。
   - 在用户终验确认无误后：
-    1. 按用户确认对改动仓库逐仓执行 `git commit`（若使用隔离区则合入目标分支）；
+    1. 按用户确认对改动仓库逐仓执行 `git commit`（若隔离区合入遇冲突，先暂停上报用户解决，冲突未解决前严禁删除隔离区）；
     2. 执行三层清理：移除全部新建隔离 `git worktree` / 临时分支 / 隔离根目录；删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等临时文件；删除过程性文档（`01-delivery-brief.md`、`02`–`06` 及临时子目录）；
-    3. 核查全部涉改仓库 `git status` 干净，保留最终业务需求文档/Demo，写入 `cleanup_summary` 并将 `meta.json.current_stage` 设为 `"completed"` 以解锁会话。
+    3. 核查全部涉改仓库 `git status` 干净，保留最终业务需求文档/Demo，写入 `cleanup_summary` 并将 `meta.json.current_stage` 设为 `"completed"`（若流程中途被用户取消，确认丢弃改动后同样执行三层清理并置为 `"aborted"`）。
 
 ## 协作红线（防越权）
 
