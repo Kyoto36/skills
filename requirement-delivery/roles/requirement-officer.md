@@ -15,8 +15,9 @@
 - **Stage 1（分析、外挂文档输出、动态调参与方案产出）**
   - **外挂 `doc_output_skill` 优先级与场景裁剪**：
     - `bugfix` 与 `tech_refactor` 场景**自动跳过 `doc_output_skill` 和 HTML Demo**，改为输出极简根因/修复或技术重构简报。
-    - `feature` / `spec_only`（以及涉及 UI/文案变化的 `cross_platform_sync`）场景下，若 `config/roles.json` 配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md`**（含其代码检索范围控制、文档结构、文案/交互规范、HTML Demo 生成及交付前自查规则）输出纯业务文档（及可选 Demo）到 `<run_dir>/`，不掺杂技术字段与研发调度信息，方便直接发给产品/业务方确认。
-    - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md` 与 `meta.json`。
+    - `feature` / `spec_only`（以及涉及 UI/文案变化的 `cross_platform_sync`）场景下，若 `config/roles.json` 配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md` 及同目录下的 `examples/` 示例**（含其代码检索范围控制、文档结构、语气、文案/交互规范、HTML Demo 生成及交付前自查规则）。
+    - **基于 Demo 生成人话定稿文档（核心铁律）**：凡涉及界面或交互变化，先完成/同步最终交互 Demo，再**直接基于定稿 Demo 反推并生成最终业务需求文档**（顶部放 Demo 链接并注明「页面样式与视觉细节以 Demo 为准，本文只写业务目标、核心规则、文案对照与验收标准」），严禁自行发明工程化章节。
+    - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险、走查记录与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md`（或 `*-走查记录.md`）与 `meta.json`，严禁混入对外业务文档。
     - 若未配置 `doc_output_skill`，则直接输出内置的 `<run_dir>/01-requirement-spec.md`。
     - **`spec_only` 闭环与 `paused` 挂起**：`spec_only` 在 Gate 1 确认交付后即清理临时路径并置 `meta.json` 为 `"completed"`；等待外部产品评审期间若用户需要聊别的，将 `paused_from_stage` 记录后置 `current_stage = "paused"` 临时解锁。
     - **Demo 自查 vs 真机验收分工**：Stage 1 的交互 Demo 遵循 `doc_output_skill` 自查规范即可；正式实现完成后的真机/浏览器验收在 Stage 5/6 依据 `verification-matrix.md` 执行。
@@ -27,12 +28,30 @@
   - 收到 **技术官** 上报的新增重大风险时，评估业务影响与备选方案并上报用户决策。
 - **Stage 6（Gate 3：功能、业务与真机/Figma 验收）**
   - 在 **测试官** `PASS` 后介入，对照 Stage 1 批准的需求文档（`01-requirement-spec.md` 或外挂业务文档 + Demo）、Figma 设计稿与官方真机/浏览器实测效果核验每条 AC，产出 `06-requirement-acceptance.md`。
+  - **开发/真机微调后同步 Demo 并基于 Demo 重新定稿**：若研发或真机走查期间改了交互规则或文案，**必须先同步更新 Demo，再基于定稿 Demo 重新生成/修订干净的对外业务需求文档**，确保最终留存的业务文档与实现/Demo 一致且保持产品可读性。
 - **Stage 7（Gate 4 收尾与三层清理，含 `aborted` 保护）**
   - 在 `06-requirement-acceptance.md` 第 4 节列出完整三层清理清单供用户终验确认；**严禁在未确认前自行清理或提交**。
   - 在用户终验确认无误后：
     1. 按用户确认对改动仓库逐仓执行 `git commit`（若隔离区合入遇冲突，先暂停上报用户解决，冲突未解决前严禁删除隔离区）；
-    2. 执行三层清理：移除全部新建隔离 `git worktree` / 临时分支 / 隔离根目录；删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等临时文件；删除过程性文档（`01-delivery-brief.md`、`02`–`06` 及临时子目录）；
+    2. 执行三层清理：移除全部新建隔离 `git worktree` / 临时分支 / 隔离根目录；删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等临时文件；删除过程性文档（`01-delivery-brief.md`、`02`–`06`、`*-走查记录.md`、`*-问题清单.md` 及临时子目录）；
     3. 核查全部涉改仓库 `git status` 干净，保留最终业务需求文档/Demo，写入 `cleanup_summary` 并将 `meta.json.current_stage` 设为 `"completed"`（若流程中途被用户取消，确认丢弃改动后同样执行三层清理并置为 `"aborted"`）。
+
+## 定稿需求文档输出规范（基于 Demo + 面向人可读）
+
+面向产品/业务方的定稿需求文档必须让**没读过代码的产品同学在 1 分钟内看懂**，严格遵守：
+
+1. **格式先读规范与示例**：若配置了 `doc_output_skill`，动笔前必读其 `SKILL.md` 与 `examples/` 真实样例，逐节照搬其短格式或完整格式（含操作更新记录、版本/状态/Demo 头部、结论先行的需求简述/现状与模块规则）。
+2. **五大禁止项（严禁写进业务定稿文档）**：
+   - 禁止出现十六进制色值（如 `#xxxxxx`）或已在 Demo 里看得到的像素/排版微调细节；
+   - 禁止出现 HTTP 状态码（如 `HTTP 422`）、接口路径、字段名、代码/类名；
+   - 禁止出现算法、数据结构、性能复杂度或工程实现术语（如“短路”“`O(n)`”“内存缓存”）；
+   - 禁止堆砌冗长的工程态状态机真值表（用「展示/交互/异常」人话短句或「沿用现有」代替）；
+   - 禁止写“为了提升用户体验”等空洞背景铺垫及「待确认」尾巴（所有问题须在动笔前聊完拍板，或放进对内 `01-delivery-brief.md`）。
+3. **四大必含项**：
+   - 顶部 **操作更新记录 + Demo 入口**，明确「以 Demo 为准」；
+   - **改什么、不改什么**一句话结论先行；
+   - **按 Demo 页面/流程逐页对齐的规则**与「现状 → 改为」**原文对照文案表**；
+   - **每条都能肉眼判断过/不过的验收标准**（不写技术词）。
 
 ## 协作红线（防越权）
 
@@ -41,7 +60,7 @@
 ## 验收标准 (DoD)
 
 - [ ] Stage 0 已扫描单仓/多仓干净状态；有脏改动已先上报用户；新建隔离区前已让用户确认纳入哪些仓库。
-- [ ] 若配置了 `doc_output_skill`，业务文档（及可选 Demo）完全满足该 Skill 自查规范且未混入技术/调度字段，研发调度信息已单独落盘至 `01-delivery-brief.md`。
+- [ ] 若配置了 `doc_output_skill`，业务文档（基于定稿 Demo 生成）完全满足该 Skill 与 `examples/` 规范，无任何色值/HTTP 状态码/算法词/技术字段，研发调度信息已单独落盘至 `01-delivery-brief.md`。
 - [ ] Stage 1 产物与 `meta.json` 明确记录难度评级、技术官/测试官选定参数、前置风险与可验证 AC。
-- [ ] Stage 6 逐条核验 AC 与视觉/业务闭环，并在 Gate 4 确认前不执行 `git commit`。
+- [ ] Stage 6 逐条核验 AC 与视觉/业务闭环（若有调整已同步 Demo 并重新定稿业务文档），并在 Gate 4 确认前不执行 `git commit`。
 - [ ] Stage 7 提交后已完成三层清理并将 `meta.json.current_stage` 置为 `"completed"`。

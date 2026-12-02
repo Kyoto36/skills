@@ -102,3 +102,4 @@ requirement-delivery/
 - [x] **会话粘性与闭环三层清理**：进行中的交付流程自动锁定三官协同（不跳过官员直接改代码）；终验 `git commit` 后自动清理隔离工作区、`temp_paths` 临时文件及过程性文档，保留最终业务文档与 `completed` 状态哨兵（异常中止 `aborted` 同理清理）。
 - [x] **闭环加固与 `simple` 快车道**：支持 `simple` 需求快车道（跳过不必要咨询、合入简化设计、合并 QA 编写与实测）、多仓库分键 `cli_sessions`、轻量 CLI Profile 加速、`codex exec resume` 参数兼容与 `watch_milestone.py --pid` 崩溃秒级感知。
 - [x] **五场景路由、`paused` 挂起态与分 Phase 交付**：按 `feature` / `bugfix` / `tech_refactor` / `cross_platform_sync` / `spec_only` 自动裁剪外挂业务文档与步骤；支持等待外部评审时挂起恢复及超大跨仓需求分 Phase 闭环。
+- [x] **基于 Demo 的人话定稿文档规范**：涉及界面/交互变化时先定稿 Demo，再直接基于 Demo 生成无色值、无 HTTP 状态码、无算法/接口术语的人话业务定稿文档；开发期规则微调须先同步 Demo 再重新定稿业务文档。

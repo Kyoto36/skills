@@ -24,7 +24,7 @@
 
 ## 3. Stage 1 跨角色问答、外挂文档技能、`/grill-me` 与动态调参
 
-1. **外挂 `doc_output_skill` 优先与输出分层**：若 `roles.requirement_officer.doc_output_skill` 已配置，需求官先读取该 `SKILL.md` 并遵循其规范生成纯业务文档（及可选 HTML Demo），同时把工作区、多仓隔离、动态调参与前置风险写入 `01-delivery-brief.md` 与 `meta.json`，避免研发字段污染业务文档。
+1. **外挂 `doc_output_skill` 优先与基于 Demo 的人话分层输出**：若 `roles.requirement_officer.doc_output_skill` 已配置（且场景非 `bugfix`/`tech_refactor`），需求官先读取该 `SKILL.md` 及其 `examples/` 示例；涉及界面/交互变化时**先定稿交互 Demo，再直接基于 Demo 生成面向产品/业务方的纯人话文档**（严格禁止色值、HTTP 状态码、算法/接口术语与工程态真值表），同时把工作区、多仓隔离、动态调参、走查记录与前置风险写入 `01-delivery-brief.md`（或 `*-走查记录.md`）与 `meta.json`；若开发/真机阶段规则有微调，闭环前先更新 Demo 再重新定稿业务文档。
 2. **按需跨角色问答（禁止走形式必问）**：需求官仅在确实存在架构不确定性、跨仓耦合风险或复杂边界歧义时，才并发或串行咨询技术官与测试官（简单明了的需求直接跳过 Stage 1 外部咨询）；发生咨询时负责语义停滞熔断。
 3. **`/grill-me` 可跳过与 `Qn` 联动**：需求已足够清晰时直接跳过；存在业务歧义或待确认项 `Qn` 时，由需求官决定通过 `/grill-me` 逐题拍板（一次一问 + 推荐选项），或保留 `Qn` 交由 Gate 1 / 产品同学确认。
 4. **动态调参**：需求官在 Stage 1 末尾依据任务难度（`simple` / `standard` / `complex`）与 `config/roles.json` 中技术官/测试官的 `parameter_catalog`，选定具体模型与 CLI 参数并写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）与 `meta.json`（详见 [role-dispatch.md](./role-dispatch.md)）。
