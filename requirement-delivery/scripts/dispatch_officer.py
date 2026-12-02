@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -246,15 +247,73 @@ def _emit(payload: Dict[str, Any]) -> None:
     os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
+def _proxy_detected() -> bool:
+    for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        if os.environ.get(k, "").strip():
+            return True
+    return False
+
+
+def run_env_check(config_path: Path, extra_tools_raw: str) -> int:
+    """Check local availability of configured CLI officer executables, baseline tools, and extra tools."""
+    candidates: List[str] = ["git", "rg"]
+    if config_path.is_file():
+        try:
+            data = json.loads(config_path.read_text(encoding="utf-8"))
+            for rcfg in (data.get("roles") or {}).values():
+                if not isinstance(rcfg, dict) or rcfg.get("binding_type") != "cli_tool":
+                    continue
+                preset = (rcfg.get("cli_preset") or "").strip().lower()
+                if preset in {"claude", "codex", "gemini"}:
+                    candidates.append(preset)
+                else:
+                    base_cmd = (rcfg.get("base_command") or "").strip()
+                    if base_cmd:
+                        candidates.append(base_cmd.split()[0])
+        except Exception:
+            pass
+
+    for raw in (extra_tools_raw or "").split(","):
+        tool = raw.strip()
+        if tool:
+            candidates.append(tool)
+
+    seen = set()
+    uniq_tools: List[str] = []
+    for t in candidates:
+        if t not in seen:
+            seen.add(t)
+            uniq_tools.append(t)
+
+    installed: Dict[str, str] = {}
+    missing: List[str] = []
+    for t in uniq_tools:
+        found = shutil.which(t)
+        if found:
+            installed[t] = found
+        else:
+            missing.append(t)
+
+    _emit({
+        "event": "env_check",
+        "installed": installed,
+        "missing": missing,
+        "proxy_detected": _proxy_detected(),
+    })
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Launch a configured CLI officer with legal flags, _tmp logging, and JSON lifecycle events."
     )
-    parser.add_argument("--role", required=True, choices=["requirement_officer", "tech_officer", "qa_officer"])
-    parser.add_argument("--tag", required=True, help="Short stage/scope label for log & PID filenames (e.g. stage4-android).")
-    parser.add_argument("--workspace", required=True, help="Target workspace or repo directory.")
-    parser.add_argument("--run-dir", required=True, help="Conversation Artifacts run directory.")
-    parser.add_argument("--prompt-file", required=True, help="Path to UTF-8 prompt file.")
+    parser.add_argument("--check-env", action="store_true", help="Check configured CLI officers, git, rg, and --extra-tools availability.")
+    parser.add_argument("--extra-tools", default="", help="Comma-separated extra platform CLI tools to probe under --check-env.")
+    parser.add_argument("--role", choices=["requirement_officer", "tech_officer", "qa_officer"])
+    parser.add_argument("--tag", help="Short stage/scope label for log & PID filenames (e.g. stage4-android).")
+    parser.add_argument("--workspace", help="Target workspace or repo directory.")
+    parser.add_argument("--run-dir", help="Conversation Artifacts run directory.")
+    parser.add_argument("--prompt-file", help="Path to UTF-8 prompt file.")
     parser.add_argument("--config", default=None, help="Optional roles.json path (defaults to <skill_root>/config/roles.json).")
     parser.add_argument("--model", default=None, help="Selected model or alias.")
     parser.add_argument("--effort", default="medium", help="Reasoning effort (low|medium|high|xhigh|max).")
@@ -267,10 +326,18 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print resolved argv/cwd/paths without spawning subprocess.")
     args = parser.parse_args()
 
+    config_path = Path(args.config).expanduser().resolve() if args.config else DEFAULT_SKILL_ROOT / "config" / "roles.json"
+
+    if args.check_env:
+        return run_env_check(config_path, args.extra_tools)
+
+    for req_flag, req_val in (("--role", args.role), ("--tag", args.tag), ("--workspace", args.workspace), ("--run-dir", args.run_dir), ("--prompt-file", args.prompt_file)):
+        if not req_val:
+            parser.error(f"{req_flag} is required unless --check-env is set")
+
     workspace = Path(args.workspace).expanduser().resolve()
     run_dir = Path(args.run_dir).expanduser().resolve()
     prompt_file = Path(args.prompt_file).expanduser().resolve()
-    config_path = Path(args.config).expanduser().resolve() if args.config else DEFAULT_SKILL_ROOT / "config" / "roles.json"
 
     if not workspace.is_dir():
         _emit({"event": "error", "message": f"Workspace directory does not exist: {workspace}"})
@@ -303,6 +370,15 @@ def main() -> int:
             **meta,
         })
         return 0
+
+    if not shutil.which(argv[0]):
+        _emit({
+            "event": "missing_tool",
+            "tool": argv[0],
+            "role": args.role,
+            "message": f"Required CLI executable '{argv[0]}' was not found on PATH. Ask the user whether to install it now.",
+        })
+        return 127
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
