@@ -17,7 +17,7 @@
     - `bugfix` 与 `tech_refactor` 场景**自动跳过 `doc_output_skill` 和 HTML Demo**，改为输出极简根因/修复或技术重构简报。
     - `feature` / `spec_only`（以及涉及 UI/文案变化的 `cross_platform_sync`）场景下，若 `config/roles.json` 配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md` 及同目录下的 `examples/` 示例**（含其代码检索范围控制、文档结构、语气、文案/交互规范、HTML Demo 生成及交付前自查规则）。
     - **基于 Demo 生成人话定稿文档（核心铁律）**：凡涉及界面或交互变化，先完成/同步最终交互 Demo，再**直接基于定稿 Demo 反推并生成最终业务需求文档**（顶部放 Demo 链接并注明「页面样式与视觉细节以 Demo 为准，本文只写业务目标、核心规则、文案对照与验收标准」），严禁自行发明工程化章节。
-    - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险、走查记录与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md`（或 `*-走查记录.md`）与 `meta.json`，严禁混入对外业务文档。
+    - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险、走查记录、测试边界，以及**从对外文档剥离出来的全部精确工程执行口径**（色值/尺寸/状态真值表、校验先后顺序、HTTP 状态码与错误码映射、性能短路/并发边界、跨端契约矩阵、代码路径行号）一字不丢地写入独立的 `<run_dir>/01-delivery-brief.md` 第 3 节（及 `*-走查记录.md`）与 `meta.json`，既不污染对外业务文档，也确保 Stage 3–6 技术官与测试官的精度和节奏完全不受影响。
     - 若未配置 `doc_output_skill`，则直接输出内置的 `<run_dir>/01-requirement-spec.md`。
     - **`spec_only` 闭环与 `paused` 挂起**：`spec_only` 在 Gate 1 确认交付后即清理临时路径并置 `meta.json` 为 `"completed"`；等待外部产品评审期间若用户需要聊别的，将 `paused_from_stage` 记录后置 `current_stage = "paused"` 临时解锁。
     - **Demo 自查 vs 真机验收分工**：Stage 1 的交互 Demo 遵循 `doc_output_skill` 自查规范即可；正式实现完成后的真机/浏览器验收在 Stage 5/6 依据 `verification-matrix.md` 执行。
