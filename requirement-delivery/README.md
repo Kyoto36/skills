@@ -41,21 +41,20 @@ flowchart TD
 
 ```text
 requirement-delivery/
-├── SKILL.md                          # 主编排指令
+├── SKILL.md                          # 主编排精简路由入口（SSOT 索引 + 会话锁定 + 最小上下文铁律）
 ├── README.md                         # 说明文档与架构总览
 ├── config/
 │   └── roles.example.json            # 三角色绑定与工作流策略模板 (schema 0.3.0)
 ├── roles/
-│   ├── requirement-officer.md        # 需求官契约（含工作区管控、动态调参、功能验收与收尾）
-│   ├── tech-officer.md               # 技术官契约（风险前置/上报、直接执行、禁止私自 commit）
-│   └── qa-officer.md                 # 测试官契约（官方真机/自动化测试、目标驱动防死循环）
+│   ├── requirement-officer.md        # 需求官契约（Stage 1/6 外挂文档、基于 Demo 人话定稿、双层工程保真）
+│   ├── tech-officer.md               # 技术官契约（独立 1 页 CLI 卡片：工作区红线、直接执行、禁自动 commit）
+│   └── qa-officer.md                 # 测试官契约（独立 1 页 CLI 卡片：官方真机/自动化测试、目标驱动熔断）
 ├── references/
 │   ├── scenario-profiles.md          # 5 大场景路由、paused 挂起态与分 Phase 交付
-│   ├── role-dispatch.md              # 三种绑定模式与按难度动态调参规范
+│   ├── role-dispatch.md              # 三种绑定、按难度动态调参、CLI 会话复用、最小 Handoff 与监控 (SSOT)
 │   ├── verification-matrix.md        # 各端官方真机与自动化验收矩阵
-│   ├── workflow-state-machine.md     # 7 阶段状态机与防死循环熔断机制
-│   ├── collaboration-protocol.md     # 工作区管控、动态输入、跨角色问答与风险上报协议
-│   └── artifact-layout.md            # Conversation Artifacts 目录与 meta.json 规范
+│   ├── workflow-state-machine.md     # 7 阶段状态机、工作区多仓隔离、风险上报与三层清理 (SSOT)
+│   └── artifact-layout.md            # Conversation Artifacts 目录、生命周期与 meta.json Schema
 ├── resources/
 │   └── templates/                    # 精简高信噪比的标准产物模板
 │       ├── 01-requirement-spec.md    # 默认需求方案模板
@@ -103,3 +102,4 @@ requirement-delivery/
 - [x] **闭环加固与 `simple` 快车道**：支持 `simple` 需求快车道（跳过不必要咨询、合入简化设计、合并 QA 编写与实测）、多仓库分键 `cli_sessions`、轻量 CLI Profile 加速、`codex exec resume` 参数兼容与 `watch_milestone.py --pid` 崩溃秒级感知。
 - [x] **五场景路由、`paused` 挂起态与分 Phase 交付**：按 `feature` / `bugfix` / `tech_refactor` / `cross_platform_sync` / `spec_only` 自动裁剪外挂业务文档与步骤；支持等待外部评审时挂起恢复及超大跨仓需求分 Phase 闭环。
 - [x] **基于 Demo 的人话定稿文档规范**：涉及界面/交互变化时先定稿 Demo，再直接基于 Demo 生成无色值、无 HTTP 状态码、无算法/接口术语的人话业务定稿文档；开发期规则微调须先同步 Demo 再重新定稿业务文档。
+- [x] **SSOT 去重与外部官员最小上下文**：各规则保持单一事实来源（SSOT），主协调器按 Stage 懒加载参考文档，外部 CLI 官员（`claude` / `codex`）仅加载各自 1 页角色卡与精准上下文，大幅降低冷启动与续跑 Token 消耗并消除规则漂移。

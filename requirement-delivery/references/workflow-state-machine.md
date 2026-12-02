@@ -1,47 +1,46 @@
-# Workflow State Machine (7 Stages & 4 Gates)
+# Workflow State Machine, Workspace & Cleanup Lifecycle
 
-本状态机定义 `requirement-delivery` 的全流程状态流转、场景路由（见 [scenario-profiles.md](./scenario-profiles.md)）、工作区管控、动态调参、官方真机验收及防死循环熔断规则。
+本文件为 **7 阶段状态机、工作区多仓隔离、执行期风险上报、`simple` 快车道、会话锁定与三层清理** 的唯一权威定义（SSOT）。
 
-## 阶段状态表
+## 1. 阶段状态表（7 Stages & 4 Gates）
 
-| Stage | 名称 | Owner | 准入条件 (Entry Gate) | 核心产物 / 动作 | 通过流转 (PASS) | 打回/异常处理 (FAIL / ESCALATE) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Stage 0** | 预检、工作区配置与输入获取 | 主协调器 / 需求官 | `config/roles.json` 存在 | 扫描单仓/多仓并核查 `git status`、确定工作区（或按用户确认建多仓隔离区）、初始化 `meta.json` | 进入 Stage 1 | 缺少 `roles.json` -> 引导安装；有脏改动 -> **先上报用户**；需要建隔离区 -> **先让用户确认纳入哪些仓库**；缺输入权限 -> 向用户申请 |
-| **Stage 1** | 需求分析与参数决断 | 需求官 | Stage 0 完成 | `01-requirement-spec.md`（或外挂 `doc_output_skill` 业务文档/Demo + `01-delivery-brief.md`）+ 难度评级与参数选择 | 进入 Stage 2 | 技术/边界不清 -> 并发或串行问技术官/测试官；业务待定 -> 可选 `/grill-me` 问用户或列待确认项 `Qn` |
-| **Stage 2** | **Gate 1: 用户方案审查** | **User** | Stage 1 方案与简报已生成（含前置风险、工作区方案与调参决定） | 用户/产品审批意见 | 同步进入 Stage 3A & 3B | 不满意或需调整 -> 回到 Stage 1 返工 |
-| **Stage 3A** | 技术方案与直接执行 | 技术官 | Gate 1 通过 | `02-tech-design.md` | 不设前置审批，直接进入 Stage 4 实现（在需求官指定工作区、使用选定参数） | 执行期发现新重大风险 -> 暂停受影响改动，经 `需求官 -> 用户` 上报确认 |
-| **Stage 3B** | 测试用例编写 | 测试官 | Gate 1 通过 | `03-test-cases.md`（含 [verification-matrix.md](./verification-matrix.md) 选定的官方测试方式） | 就绪，等待 Stage 4 完成 | 发现 AC 不可测或缺少真机/环境 -> 反馈需求官或向用户申请 |
-| **Stage 4** | 功能开发与自测 | 技术官 | `02-tech-design.md` 完成 | 仅在用户确认的工作区/隔离仓库内修改代码（**全仓库禁止自动 commit**）+ `04-implementation-report.md` | 进入 Stage 5 | 自测未过 -> 内部修复至构建/自测通过；发现新风险或需改动未纳入隔离的仓库 -> 经 `需求官 -> 用户` 上报 |
-| **Stage 5** | **Gate 2: 测试官官方验收** | 测试官 | Stage 3B & Stage 4 均完成 | 按官方真机/自动化矩阵实测，产出 `05-qa-acceptance-report.md` | 进入 Stage 6 | `FAIL` -> 退回 Stage 4 修复并重新验收，直至满足测试；陷入僵局/缺设备则熔断升级用户 |
-| **Stage 6** | **Gate 3: 需求官功能验收** | 需求官 | Gate 2 (`PASS`) | 业务闭环与真机/Figma 还原核验，产出 `06-requirement-acceptance.md` | 进入 Stage 7 | `FAIL` -> 退回 Stage 4 修复（若用例遗漏同步补入 `03-test-cases.md`），重走 Gate 2 -> Gate 3 |
-| **Stage 7** | **Gate 4: 用户终验、提交与三层清理** | **User** -> 需求官 | Gate 2 & Gate 3 均 `PASS` | 汇总产物与分仓 diff；用户确认后逐仓 `git commit`（若合入隔离区遇到冲突先暂停上报用户解决，解决前不删隔离区）、执行三层清理（隔离 `worktree` + `temp_paths` + 过程性文档），并将 `meta.json` 置为 `completed` | 流程结束 (`COMPLETED`) | 用户提出调整 -> 按性质路由至 Stage 1 或 Stage 4（由对应官员处理） |
+| Stage | Owner | Entry Gate | 核心动作与产物 | PASS 流转 | FAIL / ESCALATE |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **0** 预检与供应 | 主协调器 / 需求官 | `config/roles.json` 存在 | 判定 `scenario_type`（[scenario-profiles.md](./scenario-profiles.md)）、扫描单/多仓并建工作区、获取输入、初始化 `meta.json` | Stage 1 | 缺 `roles.json` -> 引导安装；有脏改动 -> 先上报用户；建隔离区 -> 先让用户选仓；缺权限 -> 申请 |
+| **1** 需求与调参 | 需求官（`bugfix`/`tech_refactor`: 技术官） | Stage 0 完成 | 输出 `01-requirement-spec.md` 或外挂人话业务文档/Demo + `01-delivery-brief.md`，定难度/参数/快车道/Phases | Stage 2 | 存在架构/边界疑问 -> 按需咨询技术官/测试官；业务待拍板 -> `/grill-me` 或留 `Qn` |
+| **2** **Gate 1 审查** | **User** | Stage 1 产物就绪 | 审查方案、工作区方式、选定参数与前置风险 | Stage 3A & 3B（`spec_only` 直接闭环） | 需改方案 -> 退回 Stage 1；等外部 PM 评审 -> 置 `paused` |
+| **3A** 技术设计 | 技术官 | Gate 1 通过 | 写 `02-tech-design.md`（不设前置审批，直接进 Stage 4） | Stage 4 | 发现重大新风险 -> 暂停受影响改动，经 `需求官 -> 用户` 上报 |
+| **3B** 用例编写 | 测试官 | Gate 1 通过 | 按 [verification-matrix.md](./verification-matrix.md) 选官方测试法并写 `03-test-cases.md` | 等待 Stage 4 | AC 不可测或缺真机/账号 -> 反馈需求官或向用户申请 |
+| **4** 开发与自测 | 技术官 | `02-tech-design.md` 完成 | 在指定工作区编码并跑通构建/lint/单测（**严禁自动 commit**），写 `04-implementation-report.md` | Stage 5 | 自测未过 -> 内部修通；需改未隔离仓库或遇新风险 -> `需求官 -> 用户` |
+| **5** **Gate 2 验收** | 测试官 | Stage 3B & 4 完成 | 执行官方真机/自动化测试，写 `05-qa-acceptance-report.md` | Stage 6 | `FAIL` -> 退回 Stage 4；触发语义熔断/缺设备 -> 升级用户 |
+| **6** **Gate 3 验收** | 需求官 | Gate 2 `PASS` | 核验业务闭环与真机/Figma/Demo 还原（规则微调则先改 Demo 再定稿业务文档），写 `06-requirement-acceptance.md` | Stage 7 | `FAIL` -> 退回 Stage 4（漏测补入 `03-test-cases.md`）并重走 Gate 2->3 |
+| **7** **Gate 4 收尾** | **User** -> 需求官 | Gate 2 & 3 `PASS` | 呈报 `01`–`06`、分仓 diff 与清理清单；用户确认后逐仓 `git commit` + 三层清理，置 `meta.json` `completed` | `COMPLETED` | 需微调 -> 按性质退回 Stage 1 或 Stage 4 |
 
-## `simple` 轻量快车道（Fast-Track）
+## 2. 工作区供应、动态输入与风险上报（SSOT）
 
-当需求官在 Stage 1 评定难度为 `simple` 且经 Gate 1 用户同意启用快车道（`workflow.fast_track_for_simple`）时，允许精简外部 CLI 冷启动次数：
-1. **Stage 1 按需咨询**：需求官已通过源码确认清楚且无架构风险时，**跳过**外部技术官/测试官咨询，直接出方案与精准文件/行号列表；
-2. **Stage 3A+4 合并**：免写独立 `02-tech-design.md`，技术官直接在 `04-implementation-report.md` 附 5 行简述并编码自测；
-3. **Stage 3B+5 合并**：免单独提前起 Codex 写用例，等技术官开发完成后**单次**调用测试官补齐验收项、执行实测并输出 `05-qa-acceptance-report.md`。
+1. **多仓拓扑与脏工作区规则**：
+   - 默认复用 **需求官当前项目目录**（支持单仓或包含多个子 Git 仓的组合目录）。先跳过 `node_modules`、`build`、`.dart_tool` 等依赖/构建目录扫描全部 Git 仓与 `git status`。
+   - 若任一仓库**已有未提交改动**，**必须先上报用户**决定是否隔离。
+   - 无论用户要求还是脏改动确认后新建隔离区，**严禁擅自只隔离单仓**：列出全部发现的仓库（分支、脏状态、关联度），由**用户确认纳入哪些仓库**，再在 `<isolated_root>` 下按原相对路径逐仓建 `git worktree`；未纳入的同级仓保持只读。
+   - Stage 4–6 全程保持未提交；Gate 4 确认提交若合入隔离区遇到冲突，**先暂停上报用户解决，解决前严禁删隔离区**。
+2. **动态输入**：支持文本、本地文件、飞书、网页、Figma 等；缺权限/登录/测试设备时主动向用户申请。Figma 优先 `FIGMA_TOKEN` REST API（严禁打印/持久化 Token），仅不足时浏览器只读兜底并说明原因。
+3. **执行期风险上报链**：Stage 1 前置重大风险入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）；Stage 3/4 发现未预见重大风险时，技术官暂停受影响改动，经 **`技术官 -> 需求官 -> 用户`** 裁决，严禁私自降级或裁剪 AC。
 
-## 会话粘性、反越权与异常中止闭环
+## 3. `simple` 轻量快车道（Fast-Track）
 
-1. **状态锁定**：一旦在当前对话创建 `<artifact_dir>/requirement-delivery/<run_id>/meta.json` 且 `current_stage` 既非 `completed`、`aborted`，也非 `paused`，本对话进入**受控交付态**。
-2. **续轮自动路由**：用户后续发出的任何消息（即使未再提及 `requirement-delivery`、或经过 `/compact`），主协调器必须先读取该 `meta.json` 并继续按状态机执行：
-   - 审批通过 -> 进入下一阶段（若 `scenario_type == "spec_only"` 则在 Gate 1 后即完成闭环）；
-   - 修改需求/方案 -> 回到 Stage 1（需求官）；
-   - 缺陷修复/补充改动 -> 回到 Stage 4（技术官 `--resume`）并重走 Stage 5（测试官 `resume`）与 Stage 6；
-   - **`paused` 挂起与恢复**：当等待外部确认（如产品审业务文档/Demo）需要同一对话先聊别的时，记录 `paused_from_stage` 并将 `current_stage` 设为 `"paused"` 临时解锁；待用户说恢复时，还原 `paused_from_stage` 继续推进；
-   - **异常中止 (`aborted`) 清理闭环**：用户在任一阶段明确取消流程时，先向用户确认是否丢弃未提交改动，随后统一清理已建隔离 `git worktree` / `<isolated_root>`、`meta.json.temp_paths` 与过程性文档，最后将 `meta.json.current_stage` 设为 `"aborted"` 解锁会话。
-3. **禁止绕过**：锁定期间**严禁**主协调器或需求官直接修改业务源码，也**严禁**跳过技术官编码或测试官验收。
+当 Stage 1 评定难度为 `simple` 且 Gate 1 同意启用（`workflow.fast_track_for_simple`）时：
+1. **按需免咨询**：源码清晰且无架构风险时跳过 Stage 1 外部咨询，直接输出方案与精准文件行号；
+2. **Stage 3A+4 合并**：免写独立 `02-tech-design.md`，在 `04-implementation-report.md` 附 5 行简述后直接编码自测；
+3. **Stage 3B+5 合并**：免单独起会话写用例，待 Stage 4 完成后**单次**调用测试官补齐验收项、实测并产出 `05-qa-acceptance-report.md`。
 
-## 收敛与防死循环熔断机制
+## 4. 会话粘性、`paused`、`aborted` 与三层清理（SSOT）
 
-本流程**不设固定死板的数字轮次上限**，而以“满足需求澄清 / 通过测试验收”为收敛目标，由各阶段 Owner 执行**语义停滞检测（Semantic Stall Detection）**：
-
-1. **Stage 1（Owner：需求官）**：持续交互直到足以写出可执行方案；若连续问答无增量信息或出现不可调和冲突，停止内耗并升级用户。
-2. **Stage 5（Owner：测试官）**：不设固定返工上限，直到所有必过测试用例 `PASS`；但若出现以下任一情况立即熔断并升级用户：
-   - **零进展重复**：连续两轮出现完全相同的失败用例与根因；
-   - **双向震荡**：修 A 坏 B、修 B 坏 A；
-   - **环境/设备阻塞**：缺少真机、模拟器、测试账号或权限，代码无法绕过；
-   - **需求矛盾**：实现测试时暴露 `01-requirement-spec.md` 内部自相矛盾。
-3. **Stage 6（Owner：需求官）**：同理，需求验收打回若陷入零进展、震荡或需求前提冲突，立即升级用户裁决。
+1. **状态锁定与续轮路由**：`<run_dir>/meta.json` 的 `current_stage` 非 `completed`/`aborted`/`paused` 时，对话处于**受控交付态**（即使未再提技能名或经过 `/compact`）：
+   - 严禁主协调器或需求官越过技术官改源码，或跳过测试官验收；
+   - Gate 1 通过 -> Stage 3（`spec_only` 清理临时路径后置 `completed`）；改方案 -> Stage 1；改缺陷/追改 -> Stage 4（`--resume`）-> Stage 5（`resume`）-> Stage 6；
+   - **`paused` 挂起**：等待外部确认时，记录 `paused_from_stage` 并置 `current_stage = "paused"` 解锁无关对话；用户说恢复时还原 `paused_from_stage`。
+2. **三层清理（Gate 4 `git commit` 确认后执行；`aborted` 取消流程在确认丢弃未提交改动后同理执行）**：
+   - **Layer 1（隔离工作区）**：移除全部新建 `git worktree`、合入后的临时分支与 `<isolated_root>`；
+   - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `/tmp/...` 副本/APK/日志、`<artifact_dir>/scratch/` prompt/脚本及过程截图；
+   - **Layer 3（过程性文档）**：删除 `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06` 报告、`*-走查记录.md`、`*-问题清单.md` 及临时子目录（`prompts/`、`logs/`、`screenshots/`），保留最终业务文档/Demo（`keep_final_business_docs: true`）与标记 `completed`/`aborted` 的 `meta.json`。
+3. **语义停滞熔断**：Stage 1 / 5 / 6 均不设固定轮次上限，但遇**连续两轮零进展同根因**、**修 A 坏 B 双向震荡**、**缺设备/权限物理阻塞**或**需求前提自相矛盾**时，立即熔断升级用户。
