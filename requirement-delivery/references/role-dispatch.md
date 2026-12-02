@@ -21,8 +21,8 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 | **`complex`** | Claude `sonnet` (`high`); Codex `medium` | `opus`/`fable` + `high`（无写冲突时**按仓并行**） | Codex `high`（疑难跨端排查） |
 
 - **Claude (`claude -p`)**：Stage 4 **禁在拦截构建/测试的权限下盲改**，须用 `--allowedTools` 放行构建/单测/只读 git（遇真机 `bugfix` 或 Stage 5 打回真机联调时一并放行 `adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter`）或在隔离区用 `--permission-mode auto`/`bypassPermissions`（prompt 重申禁 `commit`/`push`）；附 `--verbose --output-format stream-json`，**`--add-dir` 后必加 `--`** 再传 prompt。
-- **Codex (`codex exec`)**：`models` 为 `["default"]` 时**省略 `-m`**（沿用 `~/.codex/config.toml`）；必显式传 `-c model_reasoning_effort=<low|medium|high|xhigh>`、多仓加 `--skip-git-repo-check`、流式加 `--json`；配了 `default_profile` 首次加 `-p <default_profile>`；未全局启用代理时加 `-c features.respect_system_proxy=true`。
-  - **真机沙箱分级铁律**：纯静态/单测保持 `-s workspace-write`；凡需连接真机/模拟器或本机端口（`adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter devices`/Web 本地服务），需求官在 Gate 1 透明报备后，**首轮 `codex exec` 必须传 `-s danger-full-access`**（`resume` 无法更改 `-s`，避免 macOS Seatbelt 拦截 USB/回环守护进程端口导致拿不到设备）；Stage 5 结束后主协调器顺手核对 `git status`/`git diff --stat` 确保测试官零误改源码。
+- **Codex (`codex exec`)**：`models` 为 `["default"]` 时**省略 `-m`**（沿用 `~/.codex/config.toml`）；必显式传 `-c model_reasoning_effort=<low|medium|high|xhigh>`、多仓加 `--skip-git-repo-check`、流式加 `--json`；配了 `default_profile` 时 `-p <profile>` 加载 `$CODEX_HOME/<profile>.config.toml`（Profile v2，勿误因 `config.toml` 无 `[profiles.*]` 就丢弃 `-p`）；未全局启用代理时加 `-c features.respect_system_proxy=true`。
+  - **真机沙箱分级（决策前移 Stage 3B）**：纯静态/单测保持 `-s workspace-write`；凡 Gate 1 确定需真机/模拟器或本机端口（`adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter devices`/Web 本地服务），**从 Stage 3B 首轮 `codex exec` 起直接使用 `-s danger-full-access`**（`resume` 无法改 `-s`，前移到 3B 可让 3B→5 无缝复用同一线程；Stage 5 结束后主协调器核对 `git status`/`git diff --stat` 确保零误改源码）。
   - **`codex exec resume` 禁传 `-C`/`--add-dir`/`-s`/`--approve-for-me`/`-p`**，须写作：`cd <workspace_dir> && codex exec resume <thread_id> --skip-git-repo-check --json -c model_reasoning_effort=<effort> "<prompt>"`。
 
 ## 3. 分阶段会话复用与最小上下文 Handoff
@@ -46,10 +46,11 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 - Guardrails: <允许的构建/测试命令、禁 commit、登记 temp_paths、DoD>
 ```
 
-## 4. `[MILESTONE]` 与 `watch_milestone.py` 超时监控
+## 4. `[MILESTONE]`、统一调度脚本与超时监控
 
-prompt 要求 CLI 仅在关键节点单行输出 `[MILESTONE] <阶段>: <一句话进展>`；启动后台 CLI 记下 PID 后，后台运行 [watch_milestone.py](../scripts/watch_milestone.py)：
+prompt 要求 CLI 仅在关键节点单行输出 `[MILESTONE] <阶段>: <一句话进展>`。推荐用 [dispatch_officer.py](../scripts/dispatch_officer.py) 后台启动外部 CLI（自动按 `config/roles.json` 拼合法参数、统一写入 `<run_dir>/_tmp/`、首行即时输出 `started` 含 `pid` 与 `log_path`，结束输出 `session_id`/`thread_id`），并用 [watch_milestone.py](../scripts/watch_milestone.py) 监听：
 ```bash
-python3 <skill_dir>/scripts/watch_milestone.py --log "<task_log_path>" --offset <offset> --pid <cli_pid> --timeout 600
+python3 <skill_dir>/scripts/dispatch_officer.py --role tech_officer --tag stage4-repo --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt" --permission-mode acceptEdits
+python3 <skill_dir>/scripts/watch_milestone.py --log "<run_dir>/_tmp/stage4-repo.jsonl" --offset <offset> --pid <cli_pid> --timeout 600
 ```
 - `completed`/主任务完：必要时 `manage_task(kill)` 停 watcher 并验收；`process_exited`：CLI 提前退出，立刻读日志尾部排障；`milestone`：播报 1–2 行并用 `next_offset` 续挂 watcher；`timeout`：结合 `recent_activity`、日志尾部与 `git status --short` 播报卡点决定排障或续挂。

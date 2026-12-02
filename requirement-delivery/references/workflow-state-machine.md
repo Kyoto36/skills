@@ -41,6 +41,6 @@
    - **`paused` 挂起**：等待外部确认时，记录 `paused_from_stage` 并置 `current_stage = "paused"` 解锁无关对话；用户说恢复时还原 `paused_from_stage`。
 2. **三层清理（Gate 4 `git commit` 确认后执行；`aborted` 取消流程在确认丢弃未提交改动后同理执行）**：
    - **Layer 1（隔离工作区）**：移除全部新建 `git worktree`、合入后的临时分支与 `<isolated_root>`；
-   - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `/tmp/...` 副本/APK/日志、`<artifact_dir>/scratch/` prompt/脚本及过程截图；
-   - **Layer 3（过程性文档）**：删除 `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06` 报告、`*-走查记录.md`、`*-问题清单.md` 及临时子目录（`prompts/`、`logs/`、`screenshots/`），保留最终业务文档/Demo（`keep_final_business_docs: true`）与标记 `completed`/`aborted` 的 `meta.json`。
+   - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `<run_dir>` **外部**路径（`/tmp/...` 副本/APK、`scratch/` 等）；
+   - **Layer 3（过程性文档）**：删除 `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06` 报告、`*-走查记录.md`、`*-问题清单.md` 及统一临时目录 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`），保留最终业务文档/Demo（`keep_final_business_docs: true`）与标记 `completed`/`aborted` 的 `meta.json`。
 3. **语义停滞熔断**：Stage 1 / 5 / 6 均不设固定轮次上限，但遇**连续两轮零进展同根因**、**修 A 坏 B 双向震荡**、**缺设备/权限物理阻塞**或**需求前提自相矛盾**时，立即熔断升级用户。

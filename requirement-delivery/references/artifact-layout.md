@@ -15,7 +15,8 @@
 ├── 03-test-cases.md               # 测试官：官方测试用例（simple 快车道并入 05）
 ├── 04-implementation-report.md    # 技术官：实现与自测报告（uncommitted）
 ├── 05-qa-acceptance-report.md     # 测试官：官方验收报告（Gate 2）
-└── 06-requirement-acceptance.md   # 需求官：业务/视觉验收报告与清理清单（Gate 3）
+├── 06-requirement-acceptance.md   # 需求官：业务/视觉验收报告与清理清单（Gate 3）
+└── _tmp/                          # 统一临时目录（prompt/jsonl日志/PID/过程截图，Layer 3 一并清）
 ```
 
 ## 产物生命周期矩阵
@@ -25,8 +26,8 @@
 | 类别 | 包含内容 | Gate 4 提交后 / `aborted` 动作 |
 | :--- | :--- | :--- |
 | **Layer 1 隔离工作区** | 新建 `git worktree`、临时分支、`<isolated_root>` | 自动清理 |
-| **Layer 2 外部临时路径** | `meta.json.temp_paths` 登记的 `/tmp/...`、`scratch/`、过程截图/APK/prompt | 自动清理 |
-| **Layer 3 过程性文档** | `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06`、`*-走查记录.md`、`*-问题清单.md` 及临时子目录 | 自动清理 |
+| **Layer 2 外部临时路径** | `meta.json.temp_paths` 仅记 `<run_dir>` **外部**路径（`/tmp/...`、`scratch/` 等） | 自动清理 |
+| **Layer 3 过程性文档** | `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06`、`*-走查记录.md`、`*-问题清单.md` 与 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`） | 自动清理 |
 | **终态保留产物** | 最终业务文档 `<需求名称>.md` + Demo（或 `01-requirement-spec.md`）+ 置为 `completed`/`aborted` 的 `meta.json` | 保留（哨兵解锁会话） |
 
 ## `meta.json` Schema 示例

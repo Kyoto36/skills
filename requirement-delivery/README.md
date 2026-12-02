@@ -65,6 +65,7 @@ requirement-delivery/
 │       ├── 05-qa-acceptance-report.md
 │       └── 06-requirement-acceptance.md
 └── scripts/
+    ├── dispatch_officer.py           # CLI 官员统一启动器（参数构造/_tmp 收口/PID 与 session 提取）
     ├── install.py                    # 交互式 / CLI 安装脚本（三角色多模式与参数目录）
     ├── install.sh                    # Shell 入口包装
     └── watch_milestone.py            # 流式日志节点监听与 10 分钟静音超时兜底脚本
