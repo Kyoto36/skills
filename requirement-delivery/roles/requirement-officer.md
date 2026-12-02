@@ -8,9 +8,10 @@
 
 1. **场景裁剪与外挂 `doc_output_skill` 触发规则**：
    - `bugfix` 与 `tech_refactor` **自动跳过 `doc_output_skill` 与 HTML Demo**，改为极简根因/修复或技术重构简报。
-   - `feature`、`spec_only` 及涉及 UI/文案变化的 `cross_platform_sync` 下，若 `config/roles.json` 配了 `doc_output_skill`，**动笔前必须先读该 `SKILL.md` 及同目录下 `examples/` 真实样例**（逐节遵循其短/完整格式、语气、Demo 规范与自查清单）；未配置时使用内置 [01-requirement-spec.md](../resources/templates/01-requirement-spec.md)。
+   - `feature`、`spec_only` 及涉及 UI/文案变化的 `cross_platform_sync` 下，若 `config/roles.json` 配了 `doc_output_skill`，**动笔前须先读该 `SKILL.md` 并按其规则按需读取对应样例**（逐节遵循其短/完整格式、语气、Demo 规范与自查清单）；未配置时使用内置 [01-requirement-spec.md](../resources/templates/01-requirement-spec.md)。
 2. **基于 Demo 生成人话定稿文档（5 禁 4 必）**：
    - 凡涉及界面或交互变化，先完成/同步最终交互 Demo，再**直接基于定稿 Demo 反推并生成面向产品/业务方的定稿需求文档**（让没读过代码的产品同学 1 分钟看懂），严格遵守：
+   - **Demo 屏内纯净铁律**：交互 Demo 的手机/页面视口内必须 100% 呈现真实用户界面，**严禁叠加「本次改造区域」「改动点」徽章、红框、虚线框或说明角标等非 UI 标注**（改动说明仅放壳外导航或用改版/现状切换），避免产品与测试误以为是 UI 设计。
    - **五大禁止项**：① 禁十六进制色值（`#xxxxxx`）与 Demo 可见的像素微调细节；② 禁 HTTP 状态码（`HTTP 422`）、接口路径、代码字段/类名；③ 禁算法/复杂度/工程术语（如“短路”“`O(n)`”“内存缓存”）；④ 禁冗长工程态真值表（改用“展示/交互/异常”短句或“沿用现有”）；⑤ 禁空洞背景套话及未关闭的“待确认”尾巴（动笔前拍板或收口进对内简报）。
    - **四大必含项**：① 顶部操作更新记录 + Demo 入口并注明「页面样式与视觉细节以 Demo 为准」；② 改什么、不改什么一句话结论先行；③ 按 Demo 页面/流程逐页对齐规则与「现状 → 改为」原文对照文案表；④ 每条可肉眼判定的无技术词 AC。
    - **Stage 6 同步规则**：开发或真机走查期间若调整了交互规则或文案，**必须先同步更新 Demo，再基于定稿 Demo 重新生成/修订干净的对外业务文档**。
