@@ -50,6 +50,7 @@ requirement-delivery/
 │   ├── tech-officer.md               # 技术官契约（风险前置/上报、直接执行、禁止私自 commit）
 │   └── qa-officer.md                 # 测试官契约（官方真机/自动化测试、目标驱动防死循环）
 ├── references/
+│   ├── scenario-profiles.md          # 5 大场景路由、paused 挂起态与分 Phase 交付
 │   ├── role-dispatch.md              # 三种绑定模式与按难度动态调参规范
 │   ├── verification-matrix.md        # 各端官方真机与自动化验收矩阵
 │   ├── workflow-state-machine.md     # 7 阶段状态机与防死循环熔断机制
@@ -100,3 +101,4 @@ requirement-delivery/
 - [x] **分阶段会话复用与提速优化**：Stage 3–5 支持 `claude --resume` / `codex exec resume` 增量续跑、阶段×难度精细调参、构建权限前置放行及 Codex 代理零重连兜底。
 - [x] **会话粘性与闭环三层清理**：进行中的交付流程自动锁定三官协同（不跳过官员直接改代码）；终验 `git commit` 后自动清理隔离工作区、`temp_paths` 临时文件及过程性文档，保留最终业务文档与 `completed` 状态哨兵（异常中止 `aborted` 同理清理）。
 - [x] **闭环加固与 `simple` 快车道**：支持 `simple` 需求快车道（跳过不必要咨询、合入简化设计、合并 QA 编写与实测）、多仓库分键 `cli_sessions`、轻量 CLI Profile 加速、`codex exec resume` 参数兼容与 `watch_milestone.py --pid` 崩溃秒级感知。
+- [x] **五场景路由、`paused` 挂起态与分 Phase 交付**：按 `feature` / `bugfix` / `tech_refactor` / `cross_platform_sync` / `spec_only` 自动裁剪外挂业务文档与步骤；支持等待外部评审时挂起恢复及超大跨仓需求分 Phase 闭环。

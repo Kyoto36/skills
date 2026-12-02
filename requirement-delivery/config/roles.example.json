@@ -93,6 +93,19 @@
       "skip_stage1_external_consult_when_clear": true,
       "inline_tech_design_in_impl_report": true,
       "merge_qa_cases_and_acceptance": true
+    },
+    "scenario_routing": {
+      "enabled": true,
+      "default_scenario": "feature",
+      "supported_scenarios": [
+        "feature",
+        "bugfix",
+        "tech_refactor",
+        "cross_platform_sync",
+        "spec_only"
+      ],
+      "allow_paused_state": true,
+      "allow_phased_delivery": true
     }
   }
 }

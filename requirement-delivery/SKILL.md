@@ -5,8 +5,8 @@ description: >-
   coding, feature requests, doc reading, or Figma tasks. Activate ONLY when the
   user explicitly asks to use `requirement-delivery` (or the 需求官/技术官/测试官
   tri-role workflow), OR automatically continue whenever the current
-  conversation already has an active (non-`completed`, non-`aborted`)
-  `<artifact_dir>/requirement-delivery/*/meta.json`.
+  conversation already has an active (non-`completed`, non-`aborted`, non-`paused`)
+  `<artifact_dir>/requirement-delivery/*/meta.json` (or when resuming a `paused` run).
   Orchestrates end-to-end tri-role requirement analysis, dynamic model/CLI
   selection, user spec review, implementation, real-device QA & product
   acceptance, and post-approval git commit + cleanup.
@@ -22,11 +22,12 @@ Coordinate a 7-stage delivery pipeline across three user-designated roles:
 ## 0. Sticky Active Session & Anti-Bypass Iron Law
 
 Before handling ANY follow-up user message in a conversation:
-1. **Check active run state**: Look for `<artifact_dir>/requirement-delivery/*/meta.json` whose `current_stage` is NOT `"completed"` and NOT `"aborted"`.
+1. **Check active run state**: Look for `<artifact_dir>/requirement-delivery/*/meta.json` whose `current_stage` is NOT `"completed"`, NOT `"aborted"`, and NOT `"paused"`.
 2. **Enforce workflow lock**: While an active run exists (even if the user does not repeat `requirement-delivery`, or after `/compact`):
    - **NEVER** drop out of the tri-role workflow to "just edit code directly".
    - **NEVER** let the main orchestrator or **需求官** directly write/modify business source code or bypass **技术官** / **测试官**.
-   - Route the user's message strictly through the state machine (`Gate 1` approval -> Stage 3; revision -> Stage 1; bugfix/follow-up code change -> Stage 4 via **技术官** + Stage 5 via **测试官**; explicit user cancellation -> set `current_stage = "aborted"`).
+   - Route the user's message strictly through the state machine (`Gate 1` approval -> Stage 3 or close if `spec_only`; revision -> Stage 1; bugfix/follow-up code change -> Stage 4 via **技术官** + Stage 5 via **测试官**; user asks to pause while waiting externally -> set `paused_from_stage` & `current_stage = "paused"`; explicit cancellation -> confirm discard & run 3-layer cleanup -> set `current_stage = "aborted"`).
+   - If a run is `"paused"`, unrelated turns stay unlocked; when the user asks to resume it, restore `paused_from_stage` and continue inside the workflow.
    - Reuse recorded `cli_sessions` (`claude --resume` / `codex exec resume`) where appropriate instead of skipping officers.
 
 ## 1. Preflight: Role Config, Workspace Provisioning & Intake
@@ -55,18 +56,19 @@ Before handling ANY follow-up user message in a conversation:
 
 ## 3. Seven-Stage Workflow
 
-Full transitions, stall detection, risk escalation, and official verification matrix:
-[workflow-state-machine.md](./references/workflow-state-machine.md) | [collaboration-protocol.md](./references/collaboration-protocol.md) | [verification-matrix.md](./references/verification-matrix.md)
+Full transitions, scenario profiles, stall detection, risk escalation, and official verification matrix:
+[scenario-profiles.md](./references/scenario-profiles.md) | [workflow-state-machine.md](./references/workflow-state-machine.md) | [collaboration-protocol.md](./references/collaboration-protocol.md) | [verification-matrix.md](./references/verification-matrix.md)
 
-1. **Stage 0 — Preflight, Workspace & Intake**: Load `config/roles.json`, provision workspace (checking dirty state), acquire inputs, initialize `<run_dir>/meta.json`.
-2. **Stage 1 — Requirement Analysis & Parameter Decision** (Owner: **需求官**):
-   - **Check pluggable `doc_output_skill`**: If `roles.requirement_officer.doc_output_skill` is configured in `config/roles.json`, read that `SKILL.md` first and follow its rules for analyzing the codebase and producing the pure business requirement document (+ optional interactive HTML Demo) in `<run_dir>/`. Place internal delivery metadata (workspace, multi-repo table, difficulty & dynamic parameter selection, upfront risks, QA boundaries) in `<run_dir>/01-delivery-brief.md` ([template](./resources/templates/01-delivery-brief.md)) + `meta.json` so business docs remain clean for stakeholder/PM review. If `doc_output_skill` is empty, use bundled `<run_dir>/01-requirement-spec.md` ([template](./resources/templates/01-requirement-spec.md)).
-   - Consult **技术官** / **测试官** **only when genuine architectural uncertainty or complex boundary ambiguity exists** (skip formal external consultation when 需求官 has already confirmed everything from the codebase).
+1. **Stage 0 — Preflight, Scenario Classification, Workspace & Intake**: Load `config/roles.json`, classify `scenario_type` (`feature` | `bugfix` | `tech_refactor` | `cross_platform_sync` | `spec_only`) per [scenario-profiles.md](./references/scenario-profiles.md), provision workspace (checking dirty state), acquire inputs, initialize `<run_dir>/meta.json`.
+2. **Stage 1 — Requirement Analysis & Parameter Decision** (Owner: **需求官** / **技术官** for `bugfix` & `tech_refactor`):
+   - **Scenario-aware `doc_output_skill`**: For `bugfix` and `tech_refactor`, **auto-skip `doc_output_skill` & HTML Demo** and produce a concise root-cause/fix or refactor brief instead. For `feature` / `spec_only` (and `cross_platform_sync` when UI/copy changes), if `roles.requirement_officer.doc_output_skill` is configured, read that `SKILL.md` first and output the pure business doc (+ optional Demo) alongside `<run_dir>/01-delivery-brief.md` ([template](./resources/templates/01-delivery-brief.md)) + `meta.json`. Otherwise use `<run_dir>/01-requirement-spec.md` ([template](./resources/templates/01-requirement-spec.md)).
+   - For `cross_platform_sync`, designate a **Source of Truth** and output a **Cross-Platform Contract Alignment Matrix**.
+   - Consult **技术官** / **测试官** **only when genuine architectural uncertainty or complex boundary ambiguity exists** (except `bugfix`/`tech_refactor` where **技术官** leads root-cause/refactor scoping upfront).
    - **Optional `/grill-me`**: Skip if already clear; otherwise decide granularity autonomously and ask one unresolved business question (including prioritized `Qn` open questions from `doc_output_skill`) at a time with a recommendation — or keep unresolved `Qn` items for Gate 1 / PM sign-off.
-   - **Dynamic parameter & Fast-Track decision**: Rate requirement difficulty (`simple` / `standard` / `complex`). If `simple` and `workflow.fast_track_for_simple.enabled` is true, propose **Fast-Track** at Gate 1 (skip standalone `02-tech-design.md` and merge Stage 3B + Stage 5 into a single QA run after coding). Otherwise select concrete models & CLI parameters for 技术官 and 测试官 from their `parameter_catalog`s in `config/roles.json` (unless `selection_mode` is `fixed`).
-   - Update `meta.json` with Stage 1 output paths and dispatch decisions.
+   - **Dynamic parameter, Fast-Track & Phases decision**: Rate requirement difficulty (`simple` / `standard` / `complex`). If `simple` and `workflow.fast_track_for_simple.enabled` is true, propose **Fast-Track** at Gate 1. For huge 4–6+ repo tasks, propose splitting into independent `phases`. Select concrete models & CLI parameters for 技术官 and 测试官 from `parameter_catalog`s.
+   - Update `meta.json` with Stage 1 output paths, `scenario_type`, optional `phases`, and dispatch decisions.
 3. **Stage 2 — Gate 1: User Spec Review** (Owner: **User**):
-   - Review Stage 1 outputs (`01-requirement-spec.md`, or `<business_doc>.md` + optional Demo + `01-delivery-brief.md`, including workspace mode, Fast-Track option if `simple`, parameter choices, and surfaced technical risks). Loop back to Stage 1 on rejection; proceed on approval.
+   - Review Stage 1 outputs (`01-requirement-spec.md`, or `<business_doc>.md` + optional Demo + `01-delivery-brief.md`, including `scenario_type`, workspace mode, Fast-Track / Phases if applicable, parameter choices, and surfaced technical risks). Loop back to Stage 1 on rejection; if `spec_only`, clean Stage 1 temp paths, retain business doc/Demo, and mark `meta.json` `completed` on approval; otherwise proceed (or pause to `"paused"` if waiting on external PM sign-off).
 4. **Stage 3 — Parallel Design & Test Authoring** (Owners: **技术官** & **测试官**):
    - Dispatch officers using stage-and-difficulty-matched parameters in 需求官's workspace, passing **exact file paths + line numbers already located in Stage 1** so they jump straight to target lines instead of re-scanning repos. Split independent multi-repo edits per repo when safe.
    - **Phased Session Reuse (keyed per repo/scope)**: Record technical officer `session_id` and QA officer `thread_id` per scope inside `meta.json.cli_sessions`. Reuse `claude --resume` across Stage 3A -> 4 -> same-repo rework, and `cd <workspace_dir> && codex exec resume <thread_id> --skip-git-repo-check --json` across Stage 3B -> Stage 5 incremental regression (sending incremental diffs/IDs only; reset cleanly when switching large repos or after major refactors).

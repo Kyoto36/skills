@@ -1,6 +1,6 @@
 # Workflow State Machine (7 Stages & 4 Gates)
 
-本状态机定义 `requirement-delivery` 的全流程状态流转、工作区管控、动态调参、官方真机验收及防死循环熔断规则。
+本状态机定义 `requirement-delivery` 的全流程状态流转、场景路由（见 [scenario-profiles.md](./scenario-profiles.md)）、工作区管控、动态调参、官方真机验收及防死循环熔断规则。
 
 ## 阶段状态表
 
@@ -25,11 +25,12 @@
 
 ## 会话粘性、反越权与异常中止闭环
 
-1. **状态锁定**：一旦在当前对话创建 `<artifact_dir>/requirement-delivery/<run_id>/meta.json` 且 `current_stage` 既非 `completed` 也非 `aborted`，本对话进入**受控交付态**。
+1. **状态锁定**：一旦在当前对话创建 `<artifact_dir>/requirement-delivery/<run_id>/meta.json` 且 `current_stage` 既非 `completed`、`aborted`，也非 `paused`，本对话进入**受控交付态**。
 2. **续轮自动路由**：用户后续发出的任何消息（即使未再提及 `requirement-delivery`、或经过 `/compact`），主协调器必须先读取该 `meta.json` 并继续按状态机执行：
-   - 审批通过 -> 进入下一阶段；
+   - 审批通过 -> 进入下一阶段（若 `scenario_type == "spec_only"` 则在 Gate 1 后即完成闭环）；
    - 修改需求/方案 -> 回到 Stage 1（需求官）；
    - 缺陷修复/补充改动 -> 回到 Stage 4（技术官 `--resume`）并重走 Stage 5（测试官 `resume`）与 Stage 6；
+   - **`paused` 挂起与恢复**：当等待外部确认（如产品审业务文档/Demo）需要同一对话先聊别的时，记录 `paused_from_stage` 并将 `current_stage` 设为 `"paused"` 临时解锁；待用户说恢复时，还原 `paused_from_stage` 继续推进；
    - **异常中止 (`aborted`) 清理闭环**：用户在任一阶段明确取消流程时，先向用户确认是否丢弃未提交改动，随后统一清理已建隔离 `git worktree` / `<isolated_root>`、`meta.json.temp_paths` 与过程性文档，最后将 `meta.json.current_stage` 设为 `"aborted"` 解锁会话。
 3. **禁止绕过**：锁定期间**严禁**主协调器或需求官直接修改业务源码，也**严禁**跳过技术官编码或测试官验收。
 

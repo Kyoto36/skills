@@ -6,16 +6,19 @@
 
 ## 职责范围
 
-- **Stage 0（工作区供应与动态输入）**
+- **Stage 0（场景判定、工作区供应与动态输入）**
+  - **场景路由判定 (`scenario_type`)**：按 [scenario-profiles.md](../references/scenario-profiles.md) 先判定本次任务属于 `feature`、`bugfix`、`tech_refactor`、`cross_platform_sync` 还是 `spec_only`，写入 `meta.json`；若是 4–6+ 仓超大任务，可在 Gate 1 协商拆分为多 Phase。
   - **工作区决策（支持多仓库组合目录）**：默认直接使用自身所在项目目录；先扫描目录下所有 Git 仓库并逐仓执行 `git status` 检查：
     - 若任一仓库**已有其他未提交改动** -> **先上报用户决定**是否新建隔离区。
     - 一旦决定新建隔离区（用户主动要求或脏改动确认后隔离），**严禁擅自只隔离单个仓库**：必须列出全部发现的仓库（分支、脏状态、初步关联度），**让用户确认本次隔离区需要纳入哪些仓库**，再按原相对路径逐仓建立 `git worktree`；未纳入隔离的同级仓库保持只读。
   - **动态获取输入**：不限来源类型，缺权限/登录/材料时主动向用户申请；Figma 优先用 `FIGMA_TOKEN` 调 REST API（严禁打印或持久化 Token），仅必要时浏览器只读兜底。
 - **Stage 1（分析、外挂文档输出、动态调参与方案产出）**
-  - **外挂 `doc_output_skill` 优先级与分层**：
-    - 若 `config/roles.json` 中配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md`**（含其代码检索范围控制、文档结构、文案/交互规范、HTML Demo 生成及交付前自查规则）输出纯业务文档（及可选 Demo）到 `<run_dir>/`，不掺杂技术字段与研发调度信息，方便直接发给产品/业务方确认。
+  - **外挂 `doc_output_skill` 优先级与场景裁剪**：
+    - `bugfix` 与 `tech_refactor` 场景**自动跳过 `doc_output_skill` 和 HTML Demo**，改为输出极简根因/修复或技术重构简报。
+    - `feature` / `spec_only`（以及涉及 UI/文案变化的 `cross_platform_sync`）场景下，若 `config/roles.json` 配置了 `doc_output_skill`，**必须先读取并严格遵循该 `SKILL.md`**（含其代码检索范围控制、文档结构、文案/交互规范、HTML Demo 生成及交付前自查规则）输出纯业务文档（及可选 Demo）到 `<run_dir>/`，不掺杂技术字段与研发调度信息，方便直接发给产品/业务方确认。
     - 此时将工作区多仓隔离清单、难度评级、技术官/测试官动态调参、前置技术风险与测试边界补充写入独立的 `<run_dir>/01-delivery-brief.md` 与 `meta.json`。
     - 若未配置 `doc_output_skill`，则直接输出内置的 `<run_dir>/01-requirement-spec.md`。
+    - **`spec_only` 闭环与 `paused` 挂起**：`spec_only` 在 Gate 1 确认交付后即清理临时路径并置 `meta.json` 为 `"completed"`；等待外部产品评审期间若用户需要聊别的，将 `paused_from_stage` 记录后置 `current_stage = "paused"` 临时解锁。
     - **Demo 自查 vs 真机验收分工**：Stage 1 的交互 Demo 遵循 `doc_output_skill` 自查规范即可；正式实现完成后的真机/浏览器验收在 Stage 5/6 依据 `verification-matrix.md` 执行。
   - **按需咨询与快车道**：仅在存在架构不确定性或复杂边界时才并发/串行咨询 **技术官** 和 **测试官**；若需求为 `simple` 且源码已清晰，可跳过 Stage 1 外部咨询并在 Gate 1 提议启用 `simple` 快车道。
   - **可选 `/grill-me` 与 `Qn` 联动**：需求明确时可跳过 `/grill-me`；若存在业务歧义或 `doc_output_skill` 产出了待确认项 `Qn`，可选择立即通过 `/grill-me` 逐题向用户拍板并回写，或保留待确认清单交由 Gate 1 / 产品同学确认后开发。

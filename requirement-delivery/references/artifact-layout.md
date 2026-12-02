@@ -36,7 +36,10 @@
 {
   "run_id": "20261201-example-feature",
   "feature_name": "示例需求名称",
+  "scenario_type": "feature",
   "current_stage": "stage_1_analysis",
+  "paused_from_stage": null,
+  "phases": [],
   "workspace": {
     "layout_type": "multi_repo",
     "root_path": "/path/to/workspace",
