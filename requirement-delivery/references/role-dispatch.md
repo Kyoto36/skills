@@ -20,8 +20,10 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 | **`standard`** | Claude `sonnet` (`medium`); Codex `medium` | `sonnet` + `medium`/`high`（按仓拆分） | Codex `medium` |
 | **`complex`** | Claude `sonnet` (`high`); Codex `medium` | `opus`/`fable` + `high`（无写冲突时**按仓并行**） | Codex `high`（疑难跨端排查） |
 
-- **Claude (`claude -p`)**：Stage 4 **禁在拦截构建/测试的权限下盲改**，须用 `--allowedTools` 放行构建/单测/只读 git 命令或在隔离区用 `--permission-mode auto`/`bypassPermissions`（prompt 重申禁 `commit`/`push`）；附 `--verbose --output-format stream-json`，**`--add-dir` 后必加 `--`** 再传 prompt。
-- **Codex (`codex exec`)**：`models` 为 `["default"]` 时**省略 `-m`**（沿用 `~/.codex/config.toml`）；必显式传 `-c model_reasoning_effort=<low|medium|high|xhigh>`、多仓加 `--skip-git-repo-check`、流式加 `--json`；配了 `default_profile` 首次加 `-p <default_profile>`；未全局启用代理时加 `-c features.respect_system_proxy=true`。**`codex exec resume` 禁传 `-C`/`--add-dir`/`-s`/`--approve-for-me`/`-p`**，须写作：`cd <workspace_dir> && codex exec resume <thread_id> --skip-git-repo-check --json -c model_reasoning_effort=<effort> "<prompt>"`。
+- **Claude (`claude -p`)**：Stage 4 **禁在拦截构建/测试的权限下盲改**，须用 `--allowedTools` 放行构建/单测/只读 git（遇真机 `bugfix` 或 Stage 5 打回真机联调时一并放行 `adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter`）或在隔离区用 `--permission-mode auto`/`bypassPermissions`（prompt 重申禁 `commit`/`push`）；附 `--verbose --output-format stream-json`，**`--add-dir` 后必加 `--`** 再传 prompt。
+- **Codex (`codex exec`)**：`models` 为 `["default"]` 时**省略 `-m`**（沿用 `~/.codex/config.toml`）；必显式传 `-c model_reasoning_effort=<low|medium|high|xhigh>`、多仓加 `--skip-git-repo-check`、流式加 `--json`；配了 `default_profile` 首次加 `-p <default_profile>`；未全局启用代理时加 `-c features.respect_system_proxy=true`。
+  - **真机沙箱分级铁律**：纯静态/单测保持 `-s workspace-write`；凡需连接真机/模拟器或本机端口（`adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter devices`/Web 本地服务），需求官在 Gate 1 透明报备后，**首轮 `codex exec` 必须传 `-s danger-full-access`**（`resume` 无法更改 `-s`，避免 macOS Seatbelt 拦截 USB/回环守护进程端口导致拿不到设备）；Stage 5 结束后主协调器顺手核对 `git status`/`git diff --stat` 确保测试官零误改源码。
+  - **`codex exec resume` 禁传 `-C`/`--add-dir`/`-s`/`--approve-for-me`/`-p`**，须写作：`cd <workspace_dir> && codex exec resume <thread_id> --skip-git-repo-check --json -c model_reasoning_effort=<effort> "<prompt>"`。
 
 ## 3. 分阶段会话复用与最小上下文 Handoff
 
