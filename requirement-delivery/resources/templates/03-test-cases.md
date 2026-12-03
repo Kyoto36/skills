@@ -1,13 +1,13 @@
 # 03 测试用例文档
 
-- **Run ID**: `<run_id>` | **测试官**: `<qa_officer>` | **关联需求**: `./01-requirement-spec.md`
+- **Run ID**: `<run_id>` | **督察司**: `<qa_officer>` | **关联需求**: `./01-requirement-spec.md`
 
 ## 1. 验收平台与官方测试方式
 
 - **目标平台**: `Web` / `Android` / `iOS` / `HarmonyOS-Flutter` / `Backend-CLI`
 - **官方实测方式与命令**（参照 `verification-matrix.md`）:
 - **前置条件**：引用 Gate 1 简报，记录本阶段核对结果和待验用例。
-- **提前交给技术官的高风险断言（1–3 条）**：用例 ID、触发步骤、预期行为、验证命令或方式。
+- **提前交给工造司的高风险断言（1–3 条）**：用例 ID、触发步骤、预期行为、验证命令或方式。
 
 ## 2. 核心功能测试用例
 

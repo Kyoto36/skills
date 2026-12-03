@@ -1,6 +1,6 @@
 # 04 实现与自测报告
 
-- **Run ID**: `<run_id>` | **技术官**: `<tech_officer>` | **返工轮次**: `0`
+- **Run ID**: `<run_id>` | **工造司**: `<tech_officer>` | **返工轮次**: `0`
 - **工作区**: `<workspace_path>` | **Git 状态**: `uncommitted（待用户终验确认后提交）`
 
 ## 1. 变更文件清单

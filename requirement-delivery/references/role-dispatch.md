@@ -7,14 +7,14 @@
 | `binding_type` | 调度与会话复用 |
 | :--- | :--- |
 | **`custom_agent`** | `invoke_subagent`（`TypeName = agent_name`, `Model = 选定模型`），同流程用 `send_message` 复用 `conversationId` |
-| **`cli_tool`** (`claude`/`codex`/`gemini`/`custom`) | 在**需求官指定工作区**用 `run_command` 调用，通过 `--add-dir` 或绝对路径授权 Artifacts 目录；结束后核验产物落盘 |
+| **`cli_tool`** (`claude`/`codex`/`gemini`/`custom`) | 在**筹谋司指定工作区**用 `run_command` 调用，通过 `--add-dir` 或绝对路径授权 Artifacts 目录；结束后核验产物落盘 |
 | **`prompt_role`** | 首次读 `prompt_file` 作 `SystemPrompt` 调用 `define_subagent`，再 `invoke_subagent` / `send_message` 复用 |
 
 ## 2. 按阶段 × 难度动态调参（`auto_by_requirement_officer`）
 
-Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选参并写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）和 `meta.json`（向用户说明别名或本机默认模型来源）：
+Stage 1 末尾筹谋司依难度与 `config/roles.json` `parameter_catalog` 选参并写入 `01-delivery-brief.md`（或 `01-requirement-spec.md`）和 `meta.json`（向用户说明别名或本机默认模型来源）：
 
-| 难度 | Stage 1 咨询 / 3B 用例 / 小修 | Stage 3A+4 核心编码（技术官） | Stage 5 验收（测试官） |
+| 难度 | Stage 1 咨询 / 3B 用例 / 小修 | Stage 3A+4 核心编码（工造司） | Stage 5 验收（督察司） |
 | :--- | :--- | :--- | :--- |
 | **`simple`** | Claude `sonnet` (`low`/`medium`); Codex `low` | `sonnet` + `medium` | Codex `low`/`medium` |
 | **`standard`** | Claude `sonnet` (`medium`); Codex `medium` | `sonnet` + `medium`/`high`（按仓拆分） | Codex `medium` |
@@ -30,14 +30,14 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 
 按 `<scope>`（如 `android`/`ios`/`default`）存入 `meta.json.cli_sessions`，多仓并行互不覆盖：
 
-| 阶段 | 官员 | 会话策略与重置边界 |
+| 阶段 | 各司 | 会话策略与重置边界 |
 | :--- | :--- | :--- |
 | **Stage 1** | 按需咨询 | 独立短会话，用完即弃 |
-| **Stage 3A+4+同端返工** | 技术官 (`claude`) | 按 `<repo>` 存 `session_id` 用 `--resume`；换独立大仓或上下文膨胀时重置 |
-| **Stage 3B+5 回归** | 测试官 (`codex`) | 按 `<scope>` 存 `thread_id` 用 `resume`；大重构终验或有漏检倾向时重置 |
+| **Stage 3A+4+同端返工** | 工造司 (`claude`) | 按 `<repo>` 存 `session_id` 用 `--resume`；换独立大仓或上下文膨胀时重置 |
+| **Stage 3B+5 回归** | 督察司 (`codex`) | 按 `<scope>` 存 `thread_id` 用 `resume`；大重构终验或有漏检倾向时重置 |
 
-- **最小上下文铁律**：① **严禁外部 CLI 官员读 `SKILL.md`、`workflow-state-machine.md`、`role-dispatch.md`、`scenario-profiles.md` 或无关模板**；② 首轮仅传 1 页角色卡（`roles/tech-officer.md` 或 `qa-officer.md`）+ `01-delivery-brief.md` + 已查明文件路径与行号 + 禁扫无关仓 + 测试官所需那 1 行 [verification-matrix.md](./verification-matrix.md)；③ 续跑仅传增量 diff / 缺陷 ID / 用例 ID，**零文件重读**；④ 仓外临时文件必须报告以便登记 `meta.json.temp_paths`。
-- **高风险断言交接**：Stage 3B 先写 `03-test-cases.md` 的断言小节并发送 `[MILESTONE] Stage 3B: 高风险断言已就绪`，随后继续写完整用例。主协调器在现有会话转交断言，或在 Stage 4 提示技术官交付前只读上述小节。若实现早于断言就绪，Gate 2 前在同一技术官会话补跑。快车道直接从已确认口径摘取关键断言，沿用现有交接。
+- **最小上下文铁律**：① **严禁外部 CLI 各司读 `SKILL.md`、`workflow-state-machine.md`、`role-dispatch.md`、`scenario-profiles.md` 或无关模板**；② 首轮仅传 1 页角色卡（`roles/tech-officer.md` 或 `qa-officer.md`）+ `01-delivery-brief.md` + 已查明文件路径与行号 + 禁扫无关仓 + 督察司所需那 1 行 [verification-matrix.md](./verification-matrix.md)；③ 续跑仅传增量 diff / 缺陷 ID / 用例 ID，**零文件重读**；④ 仓外临时文件必须报告以便登记 `meta.json.temp_paths`。
+- **高风险断言交接**：Stage 3B 先写 `03-test-cases.md` 的断言小节并发送 `[MILESTONE] Stage 3B: 高风险断言已就绪`，随后继续写完整用例。主协调器在现有会话转交断言，或在 Stage 4 提示工造司交付前只读上述小节。若实现早于断言就绪，Gate 2 前在同一工造司会话补跑。快车道直接从已确认口径摘取关键断言，沿用现有交接。
 
 ```markdown
 - Run/Artifacts: <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/
@@ -45,7 +45,7 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 - Stage/Session: <Stage X> (<new|resume: id>) | Params: <model/effort/flags>
 - Target Files & Lines: <Stage 1 已定位路径与行号>
 - Read List: <首轮仅传角色卡+01简报+目标模板；续跑仅传增量diff/ID>
-- Verification: <适用的 Gate 1 前置条件与待验项；技术官交付前自测的高风险断言或其小节位置>
+- Verification: <适用的 Gate 1 前置条件与待验项；工造司交付前自测的高风险断言或其小节位置>
 - Guardrails: <允许的构建/测试命令、禁 commit、登记 temp_paths、DoD>
 ```
 

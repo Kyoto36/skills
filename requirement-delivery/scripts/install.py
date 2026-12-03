@@ -2,9 +2,9 @@
 """Installer for the requirement-delivery skill.
 
 Supports designating each of the three roles:
-  - 需求官 (requirement_officer)
-  - 技术官 (tech_officer)
-  - 测试官 (qa_officer)
+  - 筹谋司 (requirement_officer)
+  - 工造司 (tech_officer)
+  - 督察司 (qa_officer)
 using any of three binding modes:
   1. custom_agent : existing Antigravity custom agent name
   2. cli_tool     : external CLI tool (claude / codex / gemini / custom)
@@ -90,9 +90,9 @@ CLI_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 ROLE_DEFINITIONS = (
-    ("requirement_officer", "需求官", "req", "roles/requirement-officer.md"),
-    ("tech_officer", "技术官", "tech", "roles/tech-officer.md"),
-    ("qa_officer", "测试官", "qa", "roles/qa-officer.md"),
+    ("requirement_officer", "筹谋司", "req", "roles/requirement-officer.md"),
+    ("tech_officer", "工造司", "tech", "roles/tech-officer.md"),
+    ("qa_officer", "督察司", "qa", "roles/qa-officer.md"),
 )
 
 
@@ -194,11 +194,11 @@ def build_role_entry(
         else:
             agent_name = cli_agent or prompt_value("自定义 Agent 名称 (agent_name)", required=True)
             models_raw = cli_models or prompt_value(
-                "可选模型池 (逗号分隔，供需求官按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
+                "可选模型池 (逗号分隔，供筹谋司按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
             )
             models_pool = parse_models_csv(models_raw, SUBAGENT_DEFAULT_MODELS)
             model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由需求官按需求难度决断)", "auto"
+                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
             )
 
         entry["agent_name"] = agent_name
@@ -235,11 +235,11 @@ def build_role_entry(
             catalog = copy.deepcopy(preset_info["default_catalog"])
             default_models_str = ",".join(catalog.get("models", []))
             models_raw = cli_models or prompt_value(
-                "可用模型列表 (逗号分隔，供需求官按难度选择)", default_models_str
+                "可用模型列表 (逗号分隔，供筹谋司按难度选择)", default_models_str
             )
             catalog["models"] = parse_models_csv(models_raw, catalog.get("models", []))
             model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由需求官按需求难度决断)", "auto"
+                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
             )
 
         entry["cli_preset"] = preset
@@ -268,11 +268,11 @@ def build_role_entry(
         else:
             prompt_file = cli_prompt or prompt_value("角色 Prompt 文件路径", default_prompt)
             models_raw = cli_models or prompt_value(
-                "可选模型池 (逗号分隔，供需求官按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
+                "可选模型池 (逗号分隔，供筹谋司按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
             )
             models_pool = parse_models_csv(models_raw, SUBAGENT_DEFAULT_MODELS)
             model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由需求官按需求难度决断)", "auto"
+                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
             )
 
         entry["prompt_file"] = prompt_file
@@ -312,7 +312,7 @@ def build_config(args: argparse.Namespace, base_config: Dict[str, Any]) -> Dict[
     if not args.non_interactive:
         print("=== requirement-delivery 三角色安装配置 ===")
         print("每位角色均可独立选择：1) 自定义 Agent  2) 外部 CLI 工具  3) 独立 Prompt 角色")
-        print("默认允许需求官在运行时根据需求难度自动为各官员选择模型与参数（也可指定固定模型）。\n")
+        print("默认允许筹谋司在运行时根据需求难度自动为各司选择模型与参数（也可指定固定模型）。\n")
 
     for role_key, role_title, prefix, default_prompt in ROLE_DEFINITIONS:
         existing_cfg = base_roles.get(role_key, {})
@@ -394,7 +394,7 @@ def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str)
     if prefix == "req":
         group.add_argument(
             "--req-doc-skill",
-            help="Optional path to an external requirement-doc output SKILL.md for 需求官.",
+            help="Optional path to an external requirement-doc output SKILL.md for 筹谋司.",
         )
 
 
@@ -402,7 +402,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parse CLI arguments."""
     parser = argparse.ArgumentParser(
         description=(
-            "Install the requirement-delivery skill and bind 需求官 / 技术官 / 测试官 "
+            "Install the requirement-delivery skill and bind 筹谋司 / 工造司 / 督察司 "
             "via custom_agent, cli_tool, or prompt_role with parameter catalogs."
         )
     )

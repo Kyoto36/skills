@@ -2,7 +2,7 @@
   "schema_version": "0.3.0",
   "roles": {
     "requirement_officer": {
-      "title": "需求官",
+      "title": "筹谋司",
       "binding_type": "prompt_role",
       "prompt_file": "roles/requirement-officer.md",
       "doc_output_skill": "",
@@ -15,12 +15,12 @@
           "inherit",
           "pro"
         ],
-        "notes": "需求官可选模型池；默认 inherit，复杂需求分析可由主协调器或用户提升至 pro。"
+        "notes": "筹谋司可选模型池；默认 inherit，复杂需求分析可由主协调器或用户提升至 pro。"
       },
       "notes": ""
     },
     "tech_officer": {
-      "title": "技术官",
+      "title": "工造司",
       "binding_type": "prompt_role",
       "prompt_file": "roles/tech-officer.md",
       "selection_mode": "auto_by_requirement_officer",
@@ -32,12 +32,12 @@
           "inherit",
           "pro"
         ],
-        "notes": "由需求官根据需求难度与复杂度动态选择。"
+        "notes": "由筹谋司根据需求难度与复杂度动态选择。"
       },
       "notes": ""
     },
     "qa_officer": {
-      "title": "测试官",
+      "title": "督察司",
       "binding_type": "prompt_role",
       "prompt_file": "roles/qa-officer.md",
       "selection_mode": "auto_by_requirement_officer",
@@ -49,7 +49,7 @@
           "inherit",
           "pro"
         ],
-        "notes": "由需求官根据需求难度与复杂度动态选择。"
+        "notes": "由筹谋司根据需求难度与复杂度动态选择。"
       },
       "notes": ""
     }

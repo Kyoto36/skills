@@ -12,11 +12,11 @@
 ├── <需求名称>.md                   # [外挂模式] 基于定稿 Demo 生成的人话业务文档
 ├── <需求名称>-demo/                # [外挂模式且有 UI 变化] 交互 Demo（或单文件 .html）
 ├── 01-delivery-brief.md           # [外挂模式] 对内研发调度与工程执行口径简报（Gate 1）
-├── 02-tech-design.md              # 技术官：技术设计（simple 快车道并入 04）
-├── 03-test-cases.md               # 测试官：官方测试用例（simple 快车道并入 05）
-├── 04-implementation-report.md    # 技术官：实现与自测报告（uncommitted）
-├── 05-qa-acceptance-report.md     # 测试官：官方验收报告（Gate 2）
-├── 06-requirement-acceptance.md   # 需求官：业务/视觉验收报告与清理清单（Gate 3）
+├── 02-tech-design.md              # 工造司：技术设计（simple 快车道并入 04）
+├── 03-test-cases.md               # 督察司：官方测试用例（simple 快车道并入 05）
+├── 04-implementation-report.md    # 工造司：实现与自测报告（uncommitted）
+├── 05-qa-acceptance-report.md     # 督察司：官方验收报告（Gate 2）
+├── 06-requirement-acceptance.md   # 筹谋司：业务/视觉验收报告与清理清单（Gate 3）
 └── _tmp/                          # 统一临时目录（prompt/jsonl日志/PID/过程截图，Layer 3 一并清）
 ```
 
