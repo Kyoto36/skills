@@ -22,7 +22,8 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 
 - **Claude (`claude -p`)**：Stage 4 **禁在拦截构建/测试的权限下盲改**，须用 `--allowedTools` 放行构建/单测/只读 git（遇真机 `bugfix` 或 Stage 5 打回真机联调时一并放行 `adb`/`hdc`/`xcrun`/`xcodebuild`/`flutter`）或在隔离区用 `--permission-mode auto`/`bypassPermissions`（prompt 重申禁 `commit`/`push`）；附 `--verbose --output-format stream-json`，**`--add-dir` 后必加 `--`** 再传 prompt。
 - **Codex (`codex exec`)**：`models` 为 `["default"]` 时**省略 `-m`**（沿用 `~/.codex/config.toml`）；必显式传 `-c model_reasoning_effort=<low|medium|high|xhigh>`、多仓加 `--skip-git-repo-check`、流式加 `--json`；配了 `default_profile` 时 `-p <profile>` 加载 `$CODEX_HOME/<profile>.config.toml`（Profile v2，勿误因 `config.toml` 无 `[profiles.*]` 就丢弃 `-p`）；未全局启用代理时加 `-c features.respect_system_proxy=true`。
-  - **真机与移动/跨端工具链沙箱分级（决策前移 Stage 3B + 续跑保权）**：纯静态审查或无外部缓存的纯脚本单测保持 `workspace-write`；凡需运行移动/跨端工具链（`flutter`/`./gradlew`/`xcodebuild`/`hvigor`，需写 SDK/Gradle/DerivedData 缓存或起本地测试端口）或连接真机/模拟器/本地服务端口（`adb`/`hdc`/`xcrun`/Web），经 Gate 1 透明确认后，**从 Stage 3B 首轮起即用 `-s danger-full-access`，且每次 `resume` 必须同步传 `-c sandbox_mode="danger-full-access"`**（由 `dispatch_officer.py --sandbox danger-full-access --resume <id>` 自动透传，避免 `resume` 默默回落为 `read-only` 导致被迫重开）。Stage 5 结束后主协调器核对 `git status`/`git diff --stat` 确保零误改源码。
+  - **真机与移动/跨端工具链沙箱**：只需返回文字的静态审查可用 `read-only`，需落地用例、报告或运行无外部缓存的脚本单测用 `workspace-write`。若 `flutter`/`./gradlew`/`xcodebuild`/`hvigor` 需要写范围外缓存，或者 `adb`/`hdc`/`xcrun` 等真机、模拟器、本地端口操作需要 `danger-full-access`，在 Gate 1 按 `scope` 明确授权并记入 `meta.json.dispatch_decisions.qa_officer.selected_params.sandbox_by_scope`。主协调器在首轮及每次续跑传同一 `--scope` 和已批准的 `--sandbox`；同一授权无需反复确认。Stage 5 结束后主协调器核对 `git status` 与 `git diff --stat`。
+  - **省略 `--sandbox` 的续跑行为**：调度器根据同一会审、同一线程和执行范围的记录恢复 `read-only` 或 `workspace-write`。线程已登记但执行范围不匹配，或沙箱记录为 `danger-full-access` 时，主协调器须显式传入目标范围已批准的 `--sandbox` 才能派发。旧线程未登记时沿用原有 `workspace-write` 默认值。
   - **`codex exec resume` 禁传 `-C`/`--add-dir`/`-s`/`--approve-for-me`/`-p`**，须写作：`cd <workspace_dir> && codex exec resume <thread_id> --skip-git-repo-check --json -c model_reasoning_effort=<effort> -c 'sandbox_mode="<sandbox>"' "<prompt>"`。
 
 ## 3. 分阶段会话复用与最小上下文 Handoff
@@ -36,6 +37,7 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 | **Stage 3B+5 回归** | 测试官 (`codex`) | 按 `<scope>` 存 `thread_id` 用 `resume`；大重构终验或有漏检倾向时重置 |
 
 - **最小上下文铁律**：① **严禁外部 CLI 官员读 `SKILL.md`、`workflow-state-machine.md`、`role-dispatch.md`、`scenario-profiles.md` 或无关模板**；② 首轮仅传 1 页角色卡（`roles/tech-officer.md` 或 `qa-officer.md`）+ `01-delivery-brief.md` + 已查明文件路径与行号 + 禁扫无关仓 + 测试官所需那 1 行 [verification-matrix.md](./verification-matrix.md)；③ 续跑仅传增量 diff / 缺陷 ID / 用例 ID，**零文件重读**；④ 仓外临时文件必须报告以便登记 `meta.json.temp_paths`。
+- **高风险断言交接**：Stage 3B 先写 `03-test-cases.md` 的断言小节并发送 `[MILESTONE] Stage 3B: 高风险断言已就绪`，随后继续写完整用例。主协调器在现有会话转交断言，或在 Stage 4 提示技术官交付前只读上述小节。若实现早于断言就绪，Gate 2 前在同一技术官会话补跑。快车道直接从已确认口径摘取关键断言，沿用现有交接。
 
 ```markdown
 - Run/Artifacts: <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/
@@ -43,6 +45,7 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 - Stage/Session: <Stage X> (<new|resume: id>) | Params: <model/effort/flags>
 - Target Files & Lines: <Stage 1 已定位路径与行号>
 - Read List: <首轮仅传角色卡+01简报+目标模板；续跑仅传增量diff/ID>
+- Verification: <适用的 Gate 1 前置条件与待验项；技术官交付前自测的高风险断言或其小节位置>
 - Guardrails: <允许的构建/测试命令、禁 commit、登记 temp_paths、DoD>
 ```
 
@@ -50,7 +53,8 @@ Stage 1 末尾需求官依难度与 `config/roles.json` `parameter_catalog` 选�
 
 prompt 要求 CLI 仅在关键节点单行输出 `[MILESTONE] <阶段>: <一句话进展>`。推荐用 [dispatch_officer.py](../scripts/dispatch_officer.py) 后台启动外部 CLI（自动按 `config/roles.json` 拼合法参数、统一写入 `<run_dir>/_tmp/`、首行即时输出 `started` 含 `pid` 与 `log_path`，结束输出 `session_id`/`thread_id`），并用 [watch_milestone.py](../scripts/watch_milestone.py) 监听：
 ```bash
-python3 <skill_dir>/scripts/dispatch_officer.py --role tech_officer|qa_officer --tag <tag> --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt" --effort low|medium|high [--permission-mode acceptEdits --allowed-tools "..."] [--sandbox workspace-write|danger-full-access] [--resume <id>]
+python3 <skill_dir>/scripts/dispatch_officer.py --role tech_officer|qa_officer --tag <tag> --scope <scope> --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt" --effort low|medium|high [--permission-mode acceptEdits --allowed-tools "..."] [--sandbox read-only|workspace-write|danger-full-access] [--resume <id>] [--reason-code <缺陷ID或简短原因代码>]
 python3 <skill_dir>/scripts/watch_milestone.py --log "<run_dir>/_tmp/<tag>.jsonl" --offset <offset> --pid <cli_pid> --timeout 600
 ```
 - `completed`/主任务完：必要时 `manage_task(kill)` 停 watcher 并验收；`process_exited`：CLI 提前退出，立刻读日志尾部排障；`milestone`：播报 1–2 行并用 `next_offset` 续挂 watcher；`timeout`：结合 `recent_activity`、日志尾部与 `git status --short` 播报卡点决定排障或续挂。
+- 并发派发使用不同的 `--tag`，同一端续跑沿用 `--scope`。调度器在 `<run_dir>/dispatch-history.jsonl` 留下启动和结束事件，按派发 ID 配对，记录执行范围、时间、耗时、退出码、会话、执行参数和可选原因代码。返工用脱敏的缺陷 ID 或简短代码，例如 `QA-02`，记录预期外部阻塞时同样可用简短代码。轮次和耗时以该记录为准。完整 prompt 和 CLI 日志仍按 `_tmp/` 生命周期清理。

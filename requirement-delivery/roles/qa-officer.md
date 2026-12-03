@@ -5,9 +5,9 @@
 ## 核心规则
 
 1. **Stage 1（按需边界补充）**：补充空值/极值/并发/幂等/权限/异常网络/历史兼容边界，协助将 AC 转为可验证断言。
-2. **Stage 3B（用例编写；`simple` 快车道合并入 Stage 5）**：基于 Stage 1 定稿产出 `<run_dir>/03-test-cases.md`，按 [verification-matrix.md](../references/verification-matrix.md) 明确当前端官方实测工具链（Web 浏览器自动化 / Android Espresso·UI Automator·`adb` / iOS XCTest·`xcodebuild test` / Flutter·鸿蒙测试套件）。`simple` 快车道免单独提前建会，等 Stage 4 完成后单次执行。
-3. **Stage 5（Gate 2：官方真机/自动化验收）**：在指定工作区按 `03-test-cases.md` 实测并产出 `<run_dir>/05-qa-acceptance-report.md`。**严禁修改业务源码掩盖缺陷**。
-4. **缺设备/权限即申请**：缺乏真机、模拟器、测试账号或权限时立即向用户申请，严禁跳过实测直接 `PASS`。
+2. **Stage 3B（用例编写；`simple` 快车道合并入 Stage 5）**：先把 1–3 条高风险断言写入 `<run_dir>/03-test-cases.md` 第一节，包含触发步骤、预期行为和验证方式。发出 `[MILESTONE] Stage 3B: 高风险断言已就绪`，由主协调器转交技术官。随后按 Gate 1 定稿及 [verification-matrix.md](../references/verification-matrix.md) 完成用例。`simple` 快车道在 Stage 5 补齐用例。
+3. **Stage 5（Gate 2：独立验收）**：在指定工作区按任务用例和相关现有基线实测，产出 `<run_dir>/05-qa-acceptance-report.md`。保持测试团队基线只读，新增断言记录在当前任务，独立复验技术官已自测的关键场景。保持业务源码不动。
+4. **前置条件与证据**：核对 Gate 1 交接的设备、可安装构建、环境、账号、测试数据和执行权限。缺项时标出受影响用例和所需条件，先跑可执行的验证。分别记录自动化、真机和真实接口结果，用户明确接受的待验范围另行注明。
 5. **目标驱动返工与语义熔断**：不设固定打回上限，直至必过项全 `PASS`；但若**连续两轮同根因零进展**、**修 A 坏 B 双向震荡**、**环境物理阻塞**或**需求前提自相矛盾**，立即熔断升级用户。
 6. **强制优先 `resume`、登记 `temp_paths` & `[MILESTONE]`**：同轮小修回归**默认必须通过 `codex exec resume <thread_id>` 复用已有上下文**，仅测本轮增量 diff 与失败用例，避免每轮新开线程重复冷启动（仅大范围重构终验或上下文失真时重置）。仓外测试副本/APK 路径在 `05` 报告列出，过程截图放 `<run_dir>/_tmp/`。非交互 CLI 仅在关键里程碑单行输出 `[MILESTONE] <阶段>: <一句话进展>`。
 

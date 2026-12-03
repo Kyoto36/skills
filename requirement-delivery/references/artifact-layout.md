@@ -7,6 +7,7 @@
 ```text
 <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/
 ├── meta.json                      # 状态哨兵、工作区、参数、cli_sessions 与临时路径登记
+├── dispatch-history.jsonl         # 调度器留存每次 CLI 调用的轻量元数据
 ├── 01-requirement-spec.md         # [默认模式] 需求方案文档（Gate 1）
 ├── <需求名称>.md                   # [外挂模式] 基于定稿 Demo 生成的人话业务文档
 ├── <需求名称>-demo/                # [外挂模式且有 UI 变化] 交互 Demo（或单文件 .html）
@@ -28,7 +29,7 @@
 | **Layer 1 隔离工作区** | 新建 `git worktree`、临时分支、`<isolated_root>` | 自动清理 |
 | **Layer 2 外部临时路径** | `meta.json.temp_paths` 仅记 `<run_dir>` **外部**路径（`/tmp/...`、`scratch/` 等） | 自动清理 |
 | **Layer 3 过程性文档** | `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06`、`*-走查记录.md`、`*-问题清单.md` 与 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`） | 自动清理 |
-| **终态保留产物** | 最终业务文档 `<需求名称>.md` + Demo（或 `01-requirement-spec.md`）+ 置为 `completed`/`aborted` 的 `meta.json` | 保留（哨兵解锁会话） |
+| **终态保留产物** | 最终业务文档 `<需求名称>.md` + Demo（或 `01-requirement-spec.md`）、终态 `meta.json`、`dispatch-history.jsonl` | 保留（哨兵解锁会话） |
 
 ## `meta.json` Schema 示例
 
@@ -61,7 +62,7 @@
   "dispatch_decisions": {
     "difficulty": "standard",
     "tech_officer": { "binding_type": "cli_tool", "selected_model": "sonnet", "selected_params": {}, "rationale": "" },
-    "qa_officer": { "binding_type": "cli_tool", "selected_model": "default", "selected_params": {}, "rationale": "" }
+    "qa_officer": { "binding_type": "cli_tool", "selected_model": "default", "selected_params": { "sandbox_by_scope": { "android": "workspace-write" } }, "rationale": "" }
   },
   "gates": {
     "gate_1_user_spec_review": "pending",
@@ -69,7 +70,13 @@
     "gate_3_requirement_acceptance": "pending",
     "gate_4_user_final_acceptance": "pending"
   },
-  "inputs": { "sources": [], "figma_urls": [], "doc_output_skill": "" },
+  "inputs": { "sources": [], "figma_urls": [], "doc_output_skill": "", "approved_spec": null },
+  "verification": {
+    "automation": { "status": "pending", "evidence": [] },
+    "device": { "status": "pending", "evidence": [] },
+    "live_api": { "status": "not_applicable", "evidence": [] },
+    "user_acceptance": []
+  },
   "cli_sessions": {
     "tech_officer": { "default": { "session_id": null, "turn_count": 0 } },
     "qa_officer": { "default": { "thread_id": null, "turn_count": 0 } }
@@ -80,3 +87,5 @@
   "cleanup_summary": null
 }
 ```
+
+仅在修订替换旧 AC 时填写 `inputs.approved_spec`，包含生效文件、版本及被替换的 AC ID。验收证据摘要保留用例 ID、环境、结果和必要的测量值，便于清除临时日志后复盘。流程终态 `current_stage` 与分项实测状态分别读取。

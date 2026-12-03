@@ -5,7 +5,8 @@ Builds legal `claude -p`, `codex exec`, `codex exec resume`, `gemini -p`, or
 custom commands directly from `config/roles.json`, stores prompt/log/PID files
 under `<run_dir>/_tmp/`, emits immediate JSON metadata (`started`) so
 `watch_milestone.py` can attach via `--pid`, and extracts `session_id` /
-`thread_id` + last `[MILESTONE]` upon completion (`finished`).
+`thread_id` + last `[MILESTONE]` upon completion (`finished`). A small
+dispatch history survives cleanup of the raw logs.
 """
 
 from __future__ import annotations
@@ -18,16 +19,81 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 
 DEFAULT_SKILL_ROOT = Path(__file__).resolve().parent.parent
+SANDBOX_MODES = ("workspace-write", "read-only", "danger-full-access")
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
 
 def _sanitize_tag(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip("-")
     return cleaned or f"officer-{int(time.time())}"
+
+
+def _record_label(raw: str) -> str:
+    if not LABEL.fullmatch(raw):
+        raise argparse.ArgumentTypeError("Use 1–80 letters, digits, dots, underscores or hyphens, starting with a letter or digit.")
+    return raw
+
+
+def _audit_id(value: Optional[str]) -> Optional[str]:
+    return value if value and LABEL.fullmatch(value) else None
+
+
+def _append_history(path: Path, event: str, fields: Dict[str, Any]) -> None:
+    row = {
+        "event": event,
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+        **fields,
+    }
+    # Both parallel roles append a complete record in one write.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+
+
+def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> None:
+    """Reuse a recorded sandbox for a Codex thread without granting full access."""
+    latest = None
+    matched_thread = False
+    if history_path.is_file():
+        with history_path.open(encoding="utf-8", errors="replace") as history:
+            for line in history:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (not isinstance(row, dict)
+                        or row.get("event") != "finished"
+                        or row.get("preset") != "codex"
+                        or row.get("role") != args.role
+                        or args.resume != row.get("thread_id")
+                        or row.get("sandbox") not in SANDBOX_MODES):
+                    continue
+                matched_thread = True
+                if args.scope is None or row.get("scope") == args.scope:
+                    latest = row
+
+    if latest is None:
+        if matched_thread and args.sandbox is None:
+            raise ValueError("No sandbox recorded for this thread in the requested scope. Pass the sandbox approved for that scope explicitly.")
+        return
+
+    if args.scope is None and isinstance(latest.get("scope"), str):
+        args.scope = _audit_id(latest["scope"])
+    if args.sandbox is not None:
+        return
+    if latest["sandbox"] == "danger-full-access":
+        raise ValueError("This thread used danger-full-access. Pass --sandbox danger-full-access explicitly if already approved for this scope.")
+    args.sandbox = latest["sandbox"]
 
 
 def _codex_home() -> Path:
@@ -317,7 +383,9 @@ def main() -> int:
     parser.add_argument("--check-env", action="store_true", help="Check configured CLI officers, git, rg, and --extra-tools availability.")
     parser.add_argument("--extra-tools", default="", help="Comma-separated extra platform CLI tools to probe under --check-env.")
     parser.add_argument("--role", choices=["requirement_officer", "tech_officer", "qa_officer"])
-    parser.add_argument("--tag", help="Short stage/scope label for log & PID filenames (e.g. stage4-android).")
+    parser.add_argument("--tag", help="Short label unique among concurrent launches in this run, used for log and PID filenames.")
+    parser.add_argument("--scope", type=_record_label, help="Stable name for the repo or platform used across a session.")
+    parser.add_argument("--reason-code", type=_record_label, help="Optional short retry reason or defect ID for the dispatch history.")
     parser.add_argument("--workspace", help="Target workspace or repo directory.")
     parser.add_argument("--run-dir", help="Conversation Artifacts run directory.")
     parser.add_argument("--prompt-file", help="Path to UTF-8 prompt file.")
@@ -326,7 +394,7 @@ def main() -> int:
     parser.add_argument("--effort", default="medium", help="Reasoning effort (low|medium|high|xhigh|max).")
     parser.add_argument("--permission-mode", default=None, help="Claude --permission-mode (acceptEdits|auto|bypassPermissions|plan).")
     parser.add_argument("--allowed-tools", default=None, help="Claude --allowedTools string.")
-    parser.add_argument("--sandbox", default=None, choices=["workspace-write", "read-only", "danger-full-access"], help="Codex new-session -s sandbox mode.")
+    parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for a new or resumed session. Always pass approved danger-full-access explicitly.")
     parser.add_argument("--profile", default=None, help="Override Codex -p profile (pass '' to disable).")
     parser.add_argument("--resume", default=None, help="Existing Claude session_id or Codex thread_id to resume.")
     parser.add_argument("--extra-add-dir", action="append", default=[], help="Additional --add-dir paths for Claude.")
@@ -357,6 +425,13 @@ def main() -> int:
     args.run_dir = str(run_dir)
     prompt_text = prompt_file.read_text(encoding="utf-8")
     role_cfg = _load_role_config(config_path, args.role)
+    history_path = run_dir / "dispatch-history.jsonl"
+    if args.resume and (role_cfg.get("cli_preset") or "").strip().lower() == "codex":
+        try:
+            _resolve_resume_sandbox(args, history_path)
+        except ValueError as exc:
+            _emit({"event": "error", "message": str(exc)})
+            return 2
     argv, meta = build_command(args, role_cfg, prompt_text)
 
     tmp_dir = run_dir / "_tmp"
@@ -388,39 +463,70 @@ def main() -> int:
         return 127
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    dispatch = {
+        "dispatch_id": uuid4().hex,
+        "role": args.role,
+        "tag": tag,
+        "scope": args.scope,
+        "reason_code": args.reason_code,
+        "preset": meta["preset"],
+        "resume": _audit_id(args.resume),
+        "profile_applied": _audit_id(meta["profile_applied"]),
+        "sandbox": meta["sandbox"],
+    }
     t0 = time.monotonic()
+    launch_error = None
     with log_path.open("wb") as log_fh:
-        proc = subprocess.Popen(
-            argv,
-            cwd=str(workspace),
-            stdin=subprocess.DEVNULL,
-            stdout=log_fh,
-            stderr=subprocess.STDOUT,
-        )
-        pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
-        _emit({
-            "event": "started",
-            "role": args.role,
-            "tag": tag,
-            "pid": proc.pid,
-            "cwd": str(workspace),
-            "log_path": str(log_path),
-            "pid_file": str(pid_path),
-            **meta,
-        })
-        rc = proc.wait()
+        _append_history(history_path, "started", dispatch)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(workspace),
+                stdin=subprocess.DEVNULL,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+            )
+        except OSError as exc:
+            launch_error = str(exc)
+            rc = 126
+        else:
+            pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+            _emit({
+                "event": "started",
+                "role": args.role,
+                "tag": tag,
+                "pid": proc.pid,
+                "cwd": str(workspace),
+                "log_path": str(log_path),
+                "pid_file": str(pid_path),
+                "dispatch_id": dispatch["dispatch_id"],
+                **meta,
+            })
+            rc = proc.wait()
 
     session_id, thread_id, last_milestone = _scan_log_summary(log_path)
+    elapsed = round(time.monotonic() - t0, 2)
+    _append_history(history_path, "finished", {
+        **dispatch,
+        "exit_code": rc,
+        "elapsed_seconds": elapsed,
+        "session_id": _audit_id(session_id),
+        "thread_id": _audit_id(thread_id),
+    })
+    if launch_error is not None:
+        _emit({"event": "error", "message": launch_error})
+        return rc
     _emit({
         "event": "finished",
         "role": args.role,
         "tag": tag,
         "exit_code": rc,
-        "elapsed_seconds": round(time.monotonic() - t0, 2),
+        "elapsed_seconds": elapsed,
         "session_id": session_id,
         "thread_id": thread_id,
         "last_milestone": last_milestone,
         "log_path": str(log_path),
+        "dispatch_id": dispatch["dispatch_id"],
     })
     return rc
 

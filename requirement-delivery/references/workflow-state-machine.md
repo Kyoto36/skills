@@ -8,13 +8,13 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **0** 预检与供应 | 主协调器 / 需求官 | `config/roles.json` 存在 | 判定 `scenario_type`（[scenario-profiles.md](./scenario-profiles.md)）、扫描单/多仓并建工作区、获取输入、初始化 `meta.json` | Stage 1 | 缺 `roles.json` -> 引导安装；有脏改动 -> 先上报用户；建隔离区 -> 先让用户选仓；缺权限 -> 申请 |
 | **1** 需求与调参 | 需求官（`bugfix`/`tech_refactor`: 技术官） | Stage 0 完成 | 输出 `01-requirement-spec.md` 或外挂人话业务文档/Demo + `01-delivery-brief.md`，定难度/参数/快车道/Phases | Stage 2 | 存在架构/边界疑问 -> 按需咨询技术官/测试官；业务待拍板 -> `/grill-me` 或留 `Qn` |
-| **2** **Gate 1 审查** | **User** | Stage 1 产物就绪 | 审查方案、工作区方式、选定参数与前置风险 | Stage 3A & 3B（`spec_only` 直接闭环） | 需改方案 -> 退回 Stage 1；等外部 PM 评审 -> 置 `paused` |
+| **2** **Gate 1 审查** | **User** | Stage 1 产物就绪 | 审查方案、工作区方式、参数和实测前置条件 | Stage 3A & 3B（`spec_only` 直接闭环） | 需改方案 -> 退回 Stage 1；等外部 PM 评审 -> 置 `paused` |
 | **3A** 技术设计 | 技术官 | Gate 1 通过 | 写 `02-tech-design.md`（不设前置审批，直接进 Stage 4） | Stage 4 | 发现重大新风险 -> 暂停受影响改动，经 `需求官 -> 用户` 上报 |
-| **3B** 用例编写 | 测试官 | Gate 1 通过 | 按 [verification-matrix.md](./verification-matrix.md) 选官方测试法并写 `03-test-cases.md` | 等待 Stage 4 | AC 不可测或缺真机/账号 -> 反馈需求官或向用户申请 |
-| **4** 开发与自测 | 技术官 | `02-tech-design.md` 完成 | 在指定工作区编码并跑通构建/lint/单测（**严禁自动 commit**），写 `04-implementation-report.md` | Stage 5 | 自测未过 -> 内部修通；需改未隔离仓库或遇新风险 -> `需求官 -> 用户` |
+| **3B** 用例编写 | 测试官 | Gate 1 通过 | 先把 1–3 条本次高风险断言交给技术官，再按 [verification-matrix.md](./verification-matrix.md) 完成 `03-test-cases.md` | 等待 Stage 4 | AC 不可测或缺真机/账号 -> 反馈需求官或向用户申请 |
+| **4** 开发与自测 | 技术官 | `02-tech-design.md` 完成 | 在指定工作区编码，跑通构建、静态检查和自测（含已交接的高风险断言），写 `04-implementation-report.md`，保持未提交 | Stage 5 | 自测未过 -> 内部修通；需改未隔离仓库或遇新风险 -> `需求官 -> 用户` |
 | **5** **Gate 2 验收** | 测试官 | Stage 3B & 4 完成 | 执行官方真机/自动化测试，写 `05-qa-acceptance-report.md` | Stage 6 | `FAIL` -> 退回 Stage 4；触发语义熔断/缺设备 -> 升级用户 |
-| **6** **Gate 3 验收** | 需求官 | Gate 2 `PASS` | 核验业务闭环与真机/Figma/Demo 还原（规则微调则先改 Demo 再定稿业务文档），写 `06-requirement-acceptance.md` | Stage 7 | `FAIL` -> 退回 Stage 4（漏测补入 `03-test-cases.md`）并重走 Gate 2->3 |
-| **7** **Gate 4 收尾** | **User** -> 需求官 | Gate 2 & 3 `PASS` | 呈报 `01`–`06`、分仓 diff 与清理清单；用户确认后逐仓 `git commit` + 三层清理，置 `meta.json` `completed` | `COMPLETED` | 需微调 -> 按性质退回 Stage 1 或 Stage 4 |
+| **6** **Gate 3 验收** | 需求官 | Gate 2 `PASS`，或其余必验项已通过且用户明确接受所有待验的必验项 | 核验业务闭环与真机/Figma/Demo 还原（规则微调则先改 Demo 再定稿业务文档），写 `06-requirement-acceptance.md` | Stage 7 | `FAIL` -> 退回 Stage 4（漏测补入 `03-test-cases.md`）并重走 Gate 2->3 |
+| **7** **Gate 4 收尾** | **User** -> 需求官 | Gate 3 验收通过，已记录 Gate 2 结果和用户接受的待验项（如有） | 呈报 `01`–`06`、分仓 diff 与清理清单；用户确认后逐仓 `git commit` + 三层清理，置 `meta.json` `completed` | `COMPLETED` | 需微调 -> 按性质退回 Stage 1 或 Stage 4 |
 
 ## 2. 工作区供应、动态输入与风险上报（SSOT）
 
@@ -28,13 +28,16 @@
 4. **依赖工具缺失主动询问安装（防长期降级）**：
    - Stage 0 预检可执行 `python3 <skill_dir>/scripts/dispatch_officer.py --check-env [--extra-tools <当前平台工具>]` 检测已绑定的官员 CLI、`git`、`rg` 及当前仓库所需平台工具（如 `adb`/`hdc`/`flutter`/`xcrun`/`node`，仅测当前任务相关端）。
    - 任一阶段遇到必需或高频辅助工具未安装时，**不要静默长期回落降级**：向用户说明缺失工具、用途与官方推荐安装方式（优先官方校验二进制落 `~/.local/bin` 或现有包管理器，复用本机代理），**询问用户是否现在安装**；用户确认后直接安装并实测可用再继续，用户拒绝时才按降级方案执行。
+5. **Gate 1 实测前置条件**：用同一次审查确认适用的设备、可安装构建、指定测试环境、测试账号和业务数据，以及各执行范围的工具权限或沙箱。记录每项就绪状态及缺项的提供方、受影响的用例，凭证留在原授权渠道。条件缺失时先推进可验证项，受影响的用例标记待验。真实业务数据的准备和核验走用户授权环境的业务接口。
+6. **版本变更**：若新方案替换旧验收条件，Gate 1 确认后在 `meta.json.inputs.approved_spec` 记录当前生效的需求文档、版本和被替换的 AC。后续派发引用该版本及本轮增量，清理前确保该引用指向保留的最终文档。
+7. **Gate 2 记录**：`meta.json.verification` 分别记录自动化、真机和真实接口的状态与证据。用户明确接受某个待验范围时，另记其决定和覆盖的用例，保留原实测状态。
 
 ## 3. `simple` 轻量快车道（Fast-Track）
 
 当 Stage 1 评定难度为 `simple` 且 Gate 1 同意启用（`workflow.fast_track_for_simple`）时：
 1. **按需免咨询**：源码清晰且无架构风险时跳过 Stage 1 外部咨询，直接输出方案与精准文件行号；
 2. **Stage 3A+4 合并**：免写独立 `02-tech-design.md`，在 `04-implementation-report.md` 附 5 行简述后直接编码自测；
-3. **Stage 3B+5 合并**：免单独起会话写用例，待 Stage 4 完成后**单次**调用测试官补齐验收项、实测并产出 `05-qa-acceptance-report.md`。
+3. **Stage 3B+5 合并**：需求官把已确认的关键失败场景放进技术官现有交接，技术官交付前自测。Stage 4 完成后调用测试官补齐用例、独立实测并产出 `05-qa-acceptance-report.md`。
 
 ## 4. 会话粘性、`paused`、`aborted` 与三层清理（SSOT）
 
@@ -45,5 +48,5 @@
 2. **三层清理（Gate 4 `git commit` 确认后执行；`aborted` 取消流程在确认丢弃未提交改动后同理执行）**：
    - **Layer 1（隔离工作区）**：移除全部新建 `git worktree`、合入后的临时分支与 `<isolated_root>`；
    - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `<run_dir>` **外部**路径（`/tmp/...` 副本/APK、`scratch/` 等）；
-   - **Layer 3（过程性文档）**：删除 `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06` 报告、`*-走查记录.md`、`*-问题清单.md` 及统一临时目录 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`），保留最终业务文档/Demo（`keep_final_business_docs: true`）与标记 `completed`/`aborted` 的 `meta.json`。
+   - **Layer 3（过程性文档）**：先把需长期保留的验收结论和证据摘要写入 `meta.json.verification`，再删除 `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06` 报告、`*-走查记录.md`、`*-问题清单.md` 和统一临时目录 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`）。保留最终业务文档/Demo（`keep_final_business_docs: true`）、标记 `completed`/`aborted` 的 `meta.json` 和 `dispatch-history.jsonl`。
 3. **语义停滞熔断**：Stage 1 / 5 / 6 均不设固定轮次上限，但遇**连续两轮零进展同根因**、**修 A 坏 B 双向震荡**、**缺设备/权限物理阻塞**或**需求前提自相矛盾**时，立即熔断升级用户。

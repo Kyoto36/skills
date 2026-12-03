@@ -6,7 +6,7 @@ description: >-
   user explicitly asks to use `requirement-delivery` (or the 需求官/技术官/测试官
   tri-role workflow), OR automatically continue whenever the current
   conversation already has an active (non-`completed`, non-`aborted`, non-`paused`)
-  `<artifact_dir>/requirement-delivery/*/meta.json` (or when resuming a `paused` run).
+  `requirement-delivery/*/meta.json` in Conversation Artifacts (or when resuming a `paused` run).
   Orchestrates end-to-end tri-role requirement analysis, dynamic model/CLI
   selection, user spec review, implementation, real-device QA & product
   acceptance, and post-approval git commit + cleanup.
@@ -38,8 +38,8 @@ Load ONLY what the active stage needs:
 | :--- | :--- | :--- | :--- |
 | **0** | 主协调 / 需求官 | Classify `scenario_type`, scan multi-repo `git status`, check tools (ask user to install if missing), intake, init `meta.json`. | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) · [artifact-layout.md](./references/artifact-layout.md) |
 | **1** | 需求官 (or 技术官 for fix/refactor) | Analyze; `bugfix`/`tech_refactor` skip `requirement-officer.md` & `01-delivery-brief.md` (single-repo `bugfix` <=1 tech consult, no Stage 1 QA consult); otherwise `doc_output_skill` + Demo-first -> `01-delivery-brief.md`; set params/Fast-Track. | [role-dispatch.md](./references/role-dispatch.md) · [requirement-officer.md](./roles/requirement-officer.md) · [01-delivery-brief.md](./resources/templates/01-delivery-brief.md) / [01-requirement-spec.md](./resources/templates/01-requirement-spec.md) |
-| **2** | **User (Gate 1)** | Review docs, workspace, params & risks. Approve -> 3 (`spec_only` closes; PM wait -> `paused`); Reject -> 1. | [scenario-profiles.md](./references/scenario-profiles.md) |
-| **3** | 技术官 & 测试官 | Parallel `02-tech-design.md` (-> 4 directly) & `03-test-cases.md` (folded in `simple`); save `cli_sessions`. | [role-dispatch.md](./references/role-dispatch.md) · [tech-officer.md](./roles/tech-officer.md) · [qa-officer.md](./roles/qa-officer.md) · [02](./resources/templates/02-tech-design.md) / [03](./resources/templates/03-test-cases.md) |
+| **2** | **User (Gate 1)** | Review docs, workspace, execution scope and test prerequisites. Approve -> 3 (`spec_only` closes; PM wait -> `paused`); Reject -> 1. | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) |
+| **3** | 技术官 & 测试官 | Design and test planning proceed in parallel. Send 1–3 high-risk assertions to 技术官 early, then complete `03-test-cases.md` (folded in `simple`); save `cli_sessions`. | [role-dispatch.md](./references/role-dispatch.md) · [tech-officer.md](./roles/tech-officer.md) · [qa-officer.md](./roles/qa-officer.md) · [02](./resources/templates/02-tech-design.md) / [03](./resources/templates/03-test-cases.md) |
 | **4** | 技术官 | Implement & pass build/tests (require build permission; no commit); `04-implementation-report.md`; log `temp_paths`. | [tech-officer.md](./roles/tech-officer.md) · [04-implementation-report.md](./resources/templates/04-implementation-report.md) |
 | **5** | 测试官 **(Gate 2)** | Official real-device/auto tests (`resume` for regression); `05-qa-acceptance-report.md`; rework or stall fuse. | [qa-officer.md](./roles/qa-officer.md) · [verification-matrix.md](./references/verification-matrix.md) · [05-qa-acceptance-report.md](./resources/templates/05-qa-acceptance-report.md) |
 | **6** | 需求官 **(Gate 3)** | Verify AC & Figma/Demo; sync Demo + regen doc if changed; `06-requirement-acceptance.md`. | [requirement-officer.md](./roles/requirement-officer.md) · [06-requirement-acceptance.md](./resources/templates/06-requirement-acceptance.md) |
