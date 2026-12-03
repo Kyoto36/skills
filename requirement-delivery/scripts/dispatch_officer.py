@@ -130,7 +130,10 @@ def build_command(
         meta["model_applied"] = use_model or "default(config.toml)"
 
         if args.resume:
-            # Strict codex exec resume compatibility: never pass -C, --add-dir, -s, --approve-for-me, -p
+            # Strict codex exec resume compatibility: never pass -C, --add-dir, -s, --approve-for-me, -p.
+            # Pass -c sandbox_mode=... so resumed turns never silently drop back to read-only.
+            sandbox = args.sandbox or "workspace-write"
+            meta["sandbox"] = sandbox
             cmd = [
                 "codex",
                 "exec",
@@ -140,7 +143,11 @@ def build_command(
                 "--json",
                 "-c",
                 f"model_reasoning_effort={effort}",
+                "-c",
+                f'sandbox_mode="{sandbox}"',
             ]
+            if sandbox == "workspace-write":
+                cmd.extend(["-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(args.run_dir)])}"])
             if not _codex_proxy_already_enabled():
                 cmd.extend(["-c", "features.respect_system_proxy=true"])
             if use_model:
