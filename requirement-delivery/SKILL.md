@@ -18,7 +18,7 @@ description: >-
 > **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until Stage 7 sets `meta.json` `completed` or user cancels (`aborted`).
 
 Coordinate 7-stage delivery across **筹谋司** (`requirement_officer`), **工造司** (`tech_officer`), and **督察司** (`qa_officer`).
-> **对外称谓**：面向用户播报、阶段交接与产物统一称呼 **筹谋司**、**工造司**、**督察司**（如「派发给工造司」「转交督察司验收」），不用「XX官」。
+> **对外称谓与显式亮牌**：面向用户播报、阶段交接、`update_steps`/`update_focus` 及产物结论统一称呼并显式署名 **`【筹谋司】`**、**`【工造司】`**、**`【督察司】`**（不用「XX官」）。当某司为 `prompt_role` 由主代理兼任时（如筹谋司主导 Stage 0/1/6/7），必须在阶段开始与交付总结时显式以 **`【筹谋司】Stage X：...`** 亮牌呈现其工作过程，与派发给 `【工造司】`/`【督察司】` 保持同等可见度。
 
 ## 0. Iron Laws
 
