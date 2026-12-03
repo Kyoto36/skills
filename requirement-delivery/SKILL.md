@@ -1,18 +1,19 @@
 ---
 name: requirement-delivery
 description: >-
-  EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger for normal
-  coding, feature requests, doc reading, or Figma tasks. Activate ONLY when the
-  user explicitly asks to use `requirement-delivery` (or the 需求官/技术官/测试官
-  tri-role workflow), OR automatically continue whenever the current
-  conversation already has an active (non-`completed`, non-`aborted`, non-`paused`)
-  `requirement-delivery/*/meta.json` in Conversation Artifacts (or when resuming a `paused` run).
-  Orchestrates end-to-end tri-role requirement analysis, dynamic model/CLI
-  selection, user spec review, implementation, real-device QA & product
-  acceptance, and post-approval git commit + cleanup.
+  【三司会审】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger for
+  normal coding, feature requests, doc reading, or Figma tasks. Activate ONLY
+  when the user explicitly says 「三司会审」, 「三官会审」, `requirement-delivery`,
+  or the 需求官/技术官/测试官 tri-role workflow, OR automatically continue whenever
+  the current conversation already has an active (non-`completed`,
+  non-`aborted`, non-`paused`) `requirement-delivery/*/meta.json` in
+  Conversation Artifacts (or when resuming a `paused` run). Orchestrates
+  end-to-end tri-role requirement analysis, dynamic model/CLI selection, user
+  spec review, implementation, real-device QA & product acceptance, and
+  post-approval git commit + cleanup.
 ---
 
-# Requirement Delivery (`requirement-delivery`)
+# 三司会审 (`requirement-delivery`)
 
 > **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until Stage 7 sets `meta.json` `completed` or user cancels (`aborted`).
 
