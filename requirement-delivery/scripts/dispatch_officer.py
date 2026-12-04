@@ -191,8 +191,8 @@ def build_command(
         ]
         if args.autocompact:
             cmd.extend(["--autocompact", args.autocompact])
-        if args.ephemeral and not args.resume:
-            cmd.append("--no-session-persistence")
+        # Note: intentionally omit --no-session-persistence for `claude -p --output-format stream-json`
+        # because Claude Code 2.1.x hangs indefinitely after emitting `system/init` when it is set.
         if args.resume:
             cmd.extend(["--resume", args.resume])
         if args.model:
@@ -304,13 +304,59 @@ def build_command(
     return base_cmd.split() + [prompt_text], meta
 
 
-def _scan_log_summary(log_path: Path) -> Tuple[Optional[str], Optional[str], Optional[str]]:
-    """Extract (session_id, thread_id, last_milestone) from JSONL officer log."""
+RETRY_SIGNAL_RE = re.compile(
+    r"(?:Reconnecting\s+\d+/\d+|api_retry|overloaded_error|HTTP\s+503|status\s+503|rate_limit_error)",
+    re.I,
+)
+
+
+def _extract_milestones_from_raw(raw_line: str) -> List[str]:
+    """Extract `[MILESTONE] ...` lines from a raw stream-json/jsonl/plain line."""
+    found: List[str] = []
+    line = raw_line.strip()
+    if not line:
+        return found
+    if line.startswith("{"):
+        try:
+            obj = json.loads(line)
+        except Exception:
+            return found
+        if not isinstance(obj, dict):
+            return found
+        if obj.get("type") == "assistant":
+            for blk in obj.get("message", {}).get("content", []):
+                if isinstance(blk, dict) and blk.get("type") == "text":
+                    for ln in str(blk.get("text", "")).splitlines():
+                        s = ln.strip()
+                        if s.startswith("[MILESTONE]"):
+                            found.append(s)
+        elif obj.get("type") == "item.completed":
+            item = obj.get("item", {})
+            if isinstance(item, dict) and item.get("type") == "agent_message":
+                txt = item.get("text") or item.get("message") or ""
+                if isinstance(txt, str):
+                    for ln in txt.splitlines():
+                        s = ln.strip()
+                        if s.startswith("[MILESTONE]"):
+                            found.append(s)
+    elif line.startswith("[MILESTONE]"):
+        found.append(line)
+    return found
+
+
+def _scan_log_summary(
+    log_path: Path,
+) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+    """Extract (session_id, thread_id, last_milestone, last_message, usage) from JSONL officer log."""
     session_id: Optional[str] = None
     thread_id: Optional[str] = None
     last_milestone: Optional[str] = None
+    last_assistant_text: Optional[str] = None
+    result_text: Optional[str] = None
+    usage_summary: Optional[Dict[str, Any]] = None
+
     if not log_path.is_file():
-        return session_id, thread_id, last_milestone
+        return session_id, thread_id, last_milestone, None, None
 
     with log_path.open("r", encoding="utf-8", errors="replace") as fh:
         for raw in fh:
@@ -322,31 +368,102 @@ def _scan_log_summary(log_path: Path) -> Tuple[Optional[str], Optional[str], Opt
                     obj = json.loads(line)
                 except Exception:
                     continue
-                if isinstance(obj, dict):
-                    if not session_id and isinstance(obj.get("session_id"), str):
-                        session_id = obj["session_id"]
-                    if not thread_id and isinstance(obj.get("thread_id"), str):
-                        thread_id = obj["thread_id"]
-                    # Check assistant text / codex agent_message for [MILESTONE]
-                    if obj.get("type") == "assistant":
-                        for blk in obj.get("message", {}).get("content", []):
-                            if isinstance(blk, dict) and blk.get("type") == "text":
-                                for ln in str(blk.get("text", "")).splitlines():
+                if not isinstance(obj, dict):
+                    continue
+                if not session_id and isinstance(obj.get("session_id"), str):
+                    session_id = obj["session_id"]
+                if not thread_id and isinstance(obj.get("thread_id"), str):
+                    thread_id = obj["thread_id"]
+
+                mtype = obj.get("type")
+                if mtype == "assistant":
+                    chunks: List[str] = []
+                    for blk in obj.get("message", {}).get("content", []):
+                        if isinstance(blk, dict) and blk.get("type") == "text":
+                            t = str(blk.get("text", "")).strip()
+                            if t:
+                                chunks.append(t)
+                                for ln in t.splitlines():
                                     s = ln.strip()
                                     if s.startswith("[MILESTONE]"):
                                         last_milestone = s
-                    elif obj.get("type") == "item.completed":
-                        item = obj.get("item", {})
-                        if isinstance(item, dict) and item.get("type") == "agent_message":
-                            txt = item.get("text") or item.get("message") or ""
-                            if isinstance(txt, str):
-                                for ln in txt.splitlines():
-                                    s = ln.strip()
-                                    if s.startswith("[MILESTONE]"):
-                                        last_milestone = s
+                    if chunks:
+                        last_assistant_text = "\n".join(chunks)
+                elif mtype == "result":
+                    rtxt = obj.get("result")
+                    if isinstance(rtxt, str) and rtxt.strip():
+                        result_text = rtxt.strip()
+                    u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+                    usage_summary = {
+                        "num_turns": obj.get("num_turns"),
+                        "input_tokens": u.get("input_tokens"),
+                        "cache_read_tokens": u.get("cache_read_input_tokens"),
+                        "output_tokens": u.get("output_tokens"),
+                        "cost_usd": round(float(obj["total_cost_usd"]), 4)
+                        if isinstance(obj.get("total_cost_usd"), (int, float))
+                        else None,
+                    }
+                elif mtype == "item.completed":
+                    item = obj.get("item", {})
+                    if isinstance(item, dict) and item.get("type") == "agent_message":
+                        txt = item.get("text") or item.get("message") or ""
+                        if isinstance(txt, str) and txt.strip():
+                            last_assistant_text = txt.strip()
+                            for ln in txt.splitlines():
+                                s = ln.strip()
+                                if s.startswith("[MILESTONE]"):
+                                    last_milestone = s
+                elif mtype == "turn.completed" and isinstance(obj.get("usage"), dict):
+                    cu = obj["usage"]
+                    usage_summary = {
+                        "input_tokens": cu.get("input_tokens"),
+                        "cache_read_tokens": cu.get("cached_input_tokens"),
+                        "output_tokens": cu.get("output_tokens"),
+                    }
             elif line.startswith("[MILESTONE]"):
                 last_milestone = line
-    return session_id, thread_id, last_milestone
+
+    final_msg = result_text or last_assistant_text
+    return session_id, thread_id, last_milestone, final_msg, usage_summary
+
+
+def _count_prior_resume_turns(history_path: Path, resume_id: Optional[str]) -> int:
+    """Count prior completed turns in `dispatch-history.jsonl` across reused or chained session/thread IDs."""
+    target = _audit_id(resume_id)
+    if not target or not history_path.is_file():
+        return 0
+    finished_rows: List[Dict[str, Any]] = []
+    try:
+        with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                s = raw.strip()
+                if not s.startswith("{"):
+                    continue
+                ev = json.loads(s)
+                if isinstance(ev, dict) and ev.get("event") == "finished":
+                    finished_rows.append(ev)
+    except Exception:
+        return 0
+
+    chain_ids = {target}
+    changed = True
+    while changed:
+        changed = False
+        for ev in finished_rows:
+            row_ids = {
+                ev.get("session_id"),
+                ev.get("thread_id"),
+                ev.get("resume"),
+            } - {None, ""}
+            if row_ids & chain_ids and not row_ids.issubset(chain_ids):
+                chain_ids |= row_ids
+                changed = True
+
+    return sum(
+        1
+        for ev in finished_rows
+        if ({ev.get("session_id"), ev.get("thread_id"), ev.get("resume")} - {None, ""}) & chain_ids
+    )
 
 
 def _wait_with_result_grace(
@@ -354,45 +471,63 @@ def _wait_with_result_grace(
     log_path: Path,
     preset: str,
     grace_seconds: float = 15.0,
+    role: Optional[str] = None,
+    tag: Optional[str] = None,
+    stream_events: bool = False,
 ) -> Tuple[int, bool]:
-    """Wait for `proc`; for Claude stream-json, reap hung process group after final `result` + grace window."""
-    if preset != "claude":
-        return proc.wait(), False
-
+    """Wait for `proc`, optionally streaming `[MILESTONE]` / `retry_warning` to stdout, and reap hung Claude groups."""
     offset = 0
     result_seen_at: Optional[float] = None
     result_is_error = False
+    last_retry_emit: Optional[float] = None
+
+    def _drain_lines() -> None:
+        nonlocal offset, result_seen_at, result_is_error, last_retry_emit
+        if not log_path.is_file():
+            return
+        try:
+            size = log_path.stat().st_size
+            if size <= offset:
+                return
+            with log_path.open("rb") as fh:
+                fh.seek(offset)
+                while True:
+                    pos = fh.tell()
+                    raw_bytes = fh.readline()
+                    if not raw_bytes:
+                        break
+                    if not raw_bytes.endswith(b"\n") and proc.poll() is None:
+                        fh.seek(pos)
+                        break
+                    offset = fh.tell()
+                    raw = raw_bytes.decode("utf-8", errors="replace")
+                    if stream_events:
+                        for ms in _extract_milestones_from_raw(raw):
+                            _emit({"event": "milestone", "role": role, "tag": tag, "milestone": ms})
+                        now = time.monotonic()
+                        if (last_retry_emit is None or (now - last_retry_emit) >= 10.0) and RETRY_SIGNAL_RE.search(raw):
+                            last_retry_emit = now
+                            _emit({"event": "retry_warning", "role": role, "tag": tag, "detail": raw.strip()[:240]})
+                    if preset == "claude" and result_seen_at is None:
+                        s = raw.strip()
+                        if s.startswith("{"):
+                            try:
+                                obj = json.loads(s)
+                                if isinstance(obj, dict) and obj.get("type") == "result":
+                                    result_seen_at = time.monotonic()
+                                    result_is_error = bool(obj.get("is_error"))
+                            except Exception:
+                                pass
+        except OSError:
+            pass
 
     while True:
         rc = proc.poll()
+        _drain_lines()
         if rc is not None:
             return rc, False
 
-        if result_seen_at is None and log_path.is_file():
-            try:
-                size = log_path.stat().st_size
-                if size > offset:
-                    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-                        fh.seek(offset)
-                        chunk = fh.read()
-                        offset = fh.tell()
-                    for raw in chunk.splitlines():
-                        s = raw.strip()
-                        if not s.startswith("{"):
-                            continue
-                        try:
-                            obj = json.loads(s)
-                        except Exception:
-                            continue
-                        if isinstance(obj, dict) and obj.get("type") == "result":
-                            result_seen_at = time.monotonic()
-                            result_is_error = bool(obj.get("is_error"))
-                            break
-            except OSError:
-                pass
-
-        if result_seen_at is not None and (time.monotonic() - result_seen_at) >= grace_seconds:
-            # Claude already emitted final result, but a child (e.g., Gradle daemon) is keeping it hung.
+        if preset == "claude" and result_seen_at is not None and (time.monotonic() - result_seen_at) >= grace_seconds:
             try:
                 pgid = os.getpgid(proc.pid)
                 os.killpg(pgid, signal.SIGTERM)
@@ -416,6 +551,7 @@ def _wait_with_result_grace(
                     proc.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
                     pass
+            _drain_lines()
             return (1 if result_is_error else 0), True
 
         time.sleep(0.5)
@@ -709,10 +845,25 @@ def main() -> int:
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
             })
-            rc, reaped_after_result = _wait_with_result_grace(proc, log_path, meta["preset"])
+            rc, reaped_after_result = _wait_with_result_grace(
+                proc, log_path, meta["preset"], role=args.role, tag=tag, stream_events=True
+            )
 
-    session_id, thread_id, last_milestone = _scan_log_summary(log_path)
+    prior_turns = _count_prior_resume_turns(history_path, args.resume)
+    turn_index = prior_turns + 1
+    session_id, thread_id, last_milestone, last_message, usage_summary = _scan_log_summary(log_path)
+    last_msg_path: Optional[Path] = None
+    if last_message:
+        last_msg_path = tmp_dir / f"{tag}.last.md"
+        try:
+            last_msg_path.write_text(last_message + "\n", encoding="utf-8")
+        except OSError:
+            last_msg_path = None
+
     elapsed = round(time.monotonic() - t0, 2)
+    recommend_fresh = bool(args.resume and turn_index >= 4) or bool(
+        usage_summary and (usage_summary.get("cache_read_tokens") or 0) >= 4_000_000
+    )
     _append_history(history_path, "finished", {
         **dispatch,
         "exit_code": rc,
@@ -720,6 +871,8 @@ def main() -> int:
         "session_id": _audit_id(session_id),
         "thread_id": _audit_id(thread_id),
         "reaped_after_result": reaped_after_result,
+        "turn_index": turn_index,
+        "usage": usage_summary,
     })
     if launch_error is not None:
         _emit({"event": "error", "message": launch_error})
@@ -733,6 +886,11 @@ def main() -> int:
         "session_id": session_id,
         "thread_id": thread_id,
         "last_milestone": last_milestone,
+        "last_message_file": str(last_msg_path) if last_msg_path else None,
+        "last_message_preview": last_message[:400] if last_message else None,
+        "usage": usage_summary,
+        "turn_index": turn_index,
+        "recommend_fresh_session": recommend_fresh,
         "reaped_after_result": reaped_after_result,
         "log_path": str(log_path),
         "dispatch_id": dispatch["dispatch_id"],

@@ -1,6 +1,6 @@
 # 督察司 (`qa_officer`)
 
-负责 Stage 1 边界分析、Stage 3 用例编写与 Stage 5 官方真机/自动化目标驱动验收。**CLI 模式下无需读取主控 `SKILL.md` 或无关参考文件**，按本卡、Handoff 载荷及 [verification-matrix.md](../references/verification-matrix.md) 中**当前端**规则执行。
+负责 Stage 1 边界分析、Stage 3 用例编写与 Stage 5 官方真机/自动化目标驱动验收。**受控 CLI 模式下仅加载本卡与配置的 `device_qa_skill`（对应当前平台单篇），严禁读取主控 `SKILL.md`、无关参考文件或其他外层通用编排类 Skill**；多端并行验收时仅读取本端 `04-impl-<scope>.md` 与 `03` 本端章节，避免跨端噪音污染。
 
 ## 核心规则
 

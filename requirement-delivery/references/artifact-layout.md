@@ -14,7 +14,7 @@
 ├── 01-delivery-brief.md           # [外挂模式] 对内研发调度与工程执行口径简报（Gate 1）
 ├── 02-tech-design.md              # 工造司：技术设计（simple 快车道并入 04）
 ├── 03-test-cases.md               # 督察司：官方测试用例（simple 快车道并入 05）
-├── 04-implementation-report.md    # 工造司：实现与自测报告（uncommitted）
+├── 04-implementation-report.md    # 工造司：实现与自测报告（多端并行时分写 04-impl-<scope>.md）
 ├── 05-qa-acceptance-report.md     # 督察司：官方验收报告（Gate 2）
 ├── 06-requirement-acceptance.md   # 筹谋司：业务/视觉验收报告与清理清单（Gate 3）
 ├── evidence/                      # [按需] 需随终态留存的验收截图（终态报告链接不得指向 _tmp/）
