@@ -1,57 +1,55 @@
-# Android physical-device QA
+# Android 真机自动化
 
-## Build and identify the candidate
+## 构建并标识候选包
 
-- Confirm the authorized device, Android user or work profile, app variant, test environment, and acceptance steps. Use `adb devices -l` to identify the target and `adb -s "$QA_SERIAL"` for every device command. Device authorization is separate from app login. If ADB shows `unauthorized`, or the device requires a PIN, let the device owner handle that prompt. Keep serials private.
-- Use the repository's Gradle wrapper and documented tasks for the required flavor and build type. Verify the test endpoint through the chosen build configuration or the app's environment indicator. A `debug` or `release` label alone tells you nothing about the endpoint. Record the source revision, whether the build includes local edits, the variant, and the package ID, version name, and version code. Resolve the produced APK from the current build output rather than selecting by filename or version alone.
-- Run the test cases that match the change. A host-side Gradle test supplies regression evidence. A connected test can install app and runner packages, so check its setup and data handling before running it on the assigned device. A harness that replaces the candidate with another build supplies evidence for that other build.
+- 先确认获授权的设备、Android 用户或工作资料、应用变体、测试环境与验收步骤。用 `adb devices -l` 识别目标设备，每条设备命令均带 `adb -s "$QA_SERIAL"`。设备调试授权与 App 登录相互独立；若 ADB 显示 `unauthorized` 或需要解锁 PIN，请设备操作者完成。设备序列号仅留内部记录，勿公开泄露。
+- 使用仓库自带的 Gradle Wrapper 与文档记录的任务构建指定 flavor 与 build type。通过构建配置或 App 环境指示确认测试后端，不可仅凭 `debug`/`release` 推断环境。记录源码 commit、是否含未提交改动、变体、包名、`versionName`、`versionCode`，并从本次构建输出解析实际 APK 路径。
+- 运行匹配改动的用例：宿主机 Gradle 单测提供回归证据；仪器化测试（`connectedAndroidTest`）可能覆盖安装 App 与 Runner，执行前先核实其数据清理逻辑。非交互 CLI 执行 `./gradlew` 时默认附 `--no-daemon`，避免守护进程占住管道导致外层假挂起。
 
-Set `QA_BUILD_TASK`, `QA_UNIT_TEST_TASK`, and `QA_TEST_FILTER` from the project, and set `QA_APK` to the actual output path before inspecting it with Android SDK tools.
+按项目配置设置 `QA_BUILD_TASK`、`QA_UNIT_TEST_TASK`、`QA_TEST_FILTER` 及实际产物路径 `QA_APK`：
 
 ```sh
-./gradlew "$QA_UNIT_TEST_TASK" --tests "$QA_TEST_FILTER"
-./gradlew "$QA_BUILD_TASK"
+./gradlew --no-daemon "$QA_UNIT_TEST_TASK" --tests "$QA_TEST_FILTER"
+./gradlew --no-daemon "$QA_BUILD_TASK"
 apkanalyzer apk summary "$QA_APK"
 apksigner verify --verbose --print-certs "$QA_APK"
 shasum -a 256 "$QA_APK"
 ```
 
-Use the approved test signer and confirm its certificate against the expected fingerprint or approved signing lineage. Keep signing keys and passwords in the project's approved signing mechanism. The SHA-256 digest identifies the APK bytes. The signer fingerprint identifies the signing certificate. Retain only signing details permitted for the report. `sha256sum` is another way to hash the file on Linux.
+使用获批测试签名并核对证书指纹；签名密钥与口令仅走项目受控配置，不写入日志与报告。`shasum -a 256`（Linux 可用 `sha256sum`）用于锁定候选 APK 字节身份。
 
-## Install and verify the running app
+## 覆盖安装并核验运行包
 
-- If installation is authorized, verify the target package, signer compatibility, Android user, and version first. Use a dedicated test device or a test package ID if replacing the package would affect a personal or shared profile. APK versions are shared across profiles where the same package is installed, even if app data is separate. [Android work profiles](https://developer.android.com/work/guide)
-- Use a normal in-place update (`adb install -r`) for a compatible single APK. It preserves app data during installation, but the app may migrate that data or expire the session on launch. Treat signature mismatch, a version downgrade requirement, or a different package ID as a decision point. Preserve the existing installation and report the discrepancy. Uninstalling or clearing app data requires separate authorization.
-- Set `QA_ANDROID_USER` to the confirmed Android user ID and `QA_PACKAGE` to the verified candidate application ID. Read the paths reported by `pm path` after installation. For a single APK, set `QA_INSTALLED_BASE` to the returned `base.apk` path without the `package:` prefix, and compare the installed file with the candidate. Use `QA_PRIVATE_DIR` for an existing restricted local directory. If the device blocks reading the APK, record the available package/version evidence and mark the byte comparison unverified. When the build uses split APKs, follow the supported install flow and compare each installed split to its matching candidate split. A base APK check alone covers only the base.
+- 获授权安装时，先核对目标包名、签名兼容性、Android 用户与版本。若替换会影响个人或共享环境，改用专用测试机或测试包名（同一包名在不同工作资料间共享 APK 版本，数据各自隔离）。[Android 工作资料说明](https://developer.android.com/work/guide)
+- 兼容单包统一用 `adb install -r` 原位覆盖安装以保留本地数据（注意升级后 App 自身可能迁移数据或令会话失效）。遇签名不匹配、需降级或包名不一致时立即停下上报，**严禁在普通重试中自动卸载或清数据**（卸载/清数据需单独授权）。
+- 设置已确认的 `QA_ANDROID_USER` 与候选包名 `QA_PACKAGE`，安装后通过 `pm path` 核对已装 `base.apk` 路径，拉取至受控本地目录 `QA_PRIVATE_DIR` 与候选包比对字节（若设备限制读取 APK 则记录包版本证据并标明字节比对未验证；Split APK 需逐个分片核验）。
 
 ```sh
 adb -s "$QA_SERIAL" install --user "$QA_ANDROID_USER" -r "$QA_APK" &&
   adb -s "$QA_SERIAL" shell pm path --user "$QA_ANDROID_USER" "$QA_PACKAGE"
-# Continue after confirming the installed base path from the preceding output.
+# 从上一步输出去掉 package: 前缀赋值 QA_INSTALLED_BASE 后执行字节核验：
 adb -s "$QA_SERIAL" pull "$QA_INSTALLED_BASE" "$QA_PRIVATE_DIR/installed-base.apk" &&
   cmp "$QA_APK" "$QA_PRIVATE_DIR/installed-base.apk"
 ```
 
-Launch the app from its normal entry point in the intended profile. Check that the foreground app belongs to the verified package, especially if two variants have the same launcher label. An install success message records installation only. The UI must reach the requested business screen before functional acceptance can begin.
+从正常入口启动目标用户下的 App，核实当前前台包名与候选包一致（防同桌标多变体混淆）。安装成功仅代表装包完成，必须到达目标业务页才开始功能验收。
 
-## Session, business data, and UI evidence
+## 会话、业务数据与界面证据
 
-- Reuse an authorized test session when available. If it is signed out and login is in scope, enter through the normal app login flow with an approved test account. Use the approved secret-entry mechanism or let the owner complete the credential or MFA prompt. Keep secrets out of shell arguments, automation source, clipboard history, UI dumps, screenshots, and reports. Never copy another session, read credential storage, or alter authentication state to bypass login. If login is blocked, record the blocker and execute independent checks.
-- Use synthetic entries specific to the case, with an isolated test account or explicitly authorized test dataset. Perform any approved creation, verification, and cleanup through the app or the designated environment's business API. Keep the IDs of records you create for authorized cleanup. If the business interface cannot create, verify, or clean up the fixture, record the unverified step or remaining test data. Keep production data, personal content, and direct infrastructure access out of the run.
-- Start at the visible user entry point, and check the state before and after each action. Use stable UI selectors such as resource IDs, accessibility descriptions, or localized labels. If the hierarchy omits a control or its rendering matters, inspect a screenshot and derive tap coordinates for the current resolution and orientation. Wait for the target condition within the acceptance window. Capture immediate and settled states if the issue involves a transition. Use local OCR only as a supplement, and inspect the image to confirm clipping, line breaks, and visibility.
+- 优先复用获授权测试会话；若未登录且登录在范围内，通过正常 App 登录流用测试账号登录，或请操作者完成凭据/MFA。严禁将密码、Token 写入命令参数、脚本、剪贴板、UI 树、截图或报告，也不得复制他人会话或篡改鉴权状态绕过登录。
+- 业务造数走隔离测试账号或获批测试数据集，通过 App 或指定测试环境业务接口创建、核验并清理，留存记录 ID 以便恢复。禁止污染生产数据或个人内容。
+- 从可见入口操作并核对前后状态，优先使用稳定选择器（`resource-id`、无障碍描述或文案）；控件树缺失或涉视觉渲染时结合截图定位与核验，必要时同时抓取过渡前后的稳态图。本地 OCR 仅作辅助，裁切、换行与遮挡以原图为准。
 
 ```sh
 adb -s "$QA_SERIAL" exec-out screencap -p > "$QA_PRIVATE_DIR/acceptance-state.png"
 ```
 
-Check images and UI dumps before sharing. Crop or redact accounts, personal content, notifications, identifiers, and any other data outside the acceptance scope. Avoid capturing login inputs or protected screens. If Android blocks a capture, record that limitation and use permitted assertions.
+对外分享截图与 UI 树前先脱敏（裁剪或遮盖账号、个人内容、系统通知等无关信息），避开登录输入页与受保护页面。每条用例记录机型、系统版本、构建信息、环境、语言、会话状态、实操步骤、结果与安全证据路径；区分加载骨架、正常空态与异常报错；将真机、模拟器与宿主机单测结果分列。
 
-For each case, record device model and Android version, app build, test environment, locale, session status, steps actually exercised, observed outcome, and safe evidence references. Distinguish a loading placeholder, a legitimate empty result, and an error. An empty category can demonstrate that its empty state renders after navigation. A populated fixture is needed to demonstrate that items load and render. Keep device evidence separate from emulator and host-side test results.
+## 恢复临时改动
 
-## Restore temporary changes
+改动系统语言、字号、显示密度、旋转或网络前先记录原值，仅改本次所需项；无论通过、失败或中断均须恢复原值并回读确认。无法自动核验的恢复项须明确报告。
 
-Capture the original values before any authorized app language, font size, rotation, or network setting change. Set only the values the case needs. Restore any altered values on success, failure, or interruption, then verify the original state. Leave the existing session and records in place unless changing them was part of the approved case. Report any restoration or cleanup that could not be verified.
+## 官方文档
 
-## Android tool documentation
-
-[Gradle command-line builds](https://developer.android.com/build/building-cmdline) · [ADB](https://developer.android.com/tools/adb) · [APK Analyzer](https://developer.android.com/tools/apkanalyzer) · [APK signing and signature verification](https://developer.android.com/tools/apksigner) · [UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
+[Gradle 命令行构建](https://developer.android.com/build/building-cmdline) · [ADB](https://developer.android.com/tools/adb) · [APK Analyzer](https://developer.android.com/tools/apkanalyzer) · [APK 签名校验](https://developer.android.com/tools/apksigner) · [UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)

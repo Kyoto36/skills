@@ -7,7 +7,8 @@
 在有 Xcode Command Line Tools 的 Mac 上运行下列命令。程序仅打开本地图片，输出按纵坐标从上到下排列的文字矩形。四个坐标都为 0 到 1，原点在图片左上。对已脱敏图片运行，或把原始输出留在任务私有目录。
 
 ```sh
-swift "<技能目录>/scripts/screenshot-ocr.swift" "<原图>" fr-FR
+# 第二个参数为可选 BCP-47 语言码（如 zh-Hans / en-US / fr-FR），省略时由 Vision 自动识别
+swift "<技能目录>/scripts/screenshot-ocr.swift" "<原图>" zh-Hans
 ```
 
 ## 布局验证

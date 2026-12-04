@@ -40,6 +40,7 @@ hdc -t "$DEVICE" shell uitest screenCap -p "$REMOTE_SCREEN"
 hdc -t "$DEVICE" file recv "$REMOTE_SCREEN" "$EVIDENCE/screen.png"
 hdc -t "$DEVICE" shell uitest dumpLayout -p "$REMOTE_LAYOUT"
 hdc -t "$DEVICE" file recv "$REMOTE_LAYOUT" "$EVIDENCE/layout.json"
+hdc -t "$DEVICE" shell rm -f "$REMOTE_SCREEN" "$REMOTE_LAYOUT"
 ```
 
 在 `screenCap` 不可用时，可检查目标系统是否支持 `snapshot_display`，用其帮助确认输出参数，按返回的实际路径拉取。每次打开本地截图核对尺寸、前台页面和目标视觉细节；节点文本可用于定位和操作，不能证明末字没有裁切、两个链接都能点击或内容没有被覆盖。点击优先用当前树识别目标，坐标从当前屏幕实测取得，并在点击后验证页面变化。树缺节点时可用真实截图确认位置。对外只分享验收所需、已经脱敏的证据。 [HDC](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/hdc/) · [UI 测试命令](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/uitest-guidelines/)

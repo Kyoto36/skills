@@ -18,10 +18,10 @@ do {
     let handler = VNImageRequestHandler(url: URL(fileURLWithPath: arguments[0]))
     try handler.perform([request])
     let rows = (request.results ?? []).sorted { left, right in
-        if left.boundingBox.maxY == right.boundingBox.maxY {
+        if abs(left.boundingBox.midY - right.boundingBox.midY) < 0.015 {
             return left.boundingBox.minX < right.boundingBox.minX
         }
-        return left.boundingBox.maxY > right.boundingBox.maxY
+        return left.boundingBox.midY > right.boundingBox.midY
     }
     for row in rows {
         guard let text = row.topCandidates(1).first?.string else { continue }
