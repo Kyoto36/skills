@@ -170,7 +170,29 @@ def build_command(
         meta["device_qa_skill"] = str(Path(raw_device_skill).expanduser())
 
     if preset == "claude":
-        cmd: List[str] = ["claude", "-p", "--verbose", "--output-format", "stream-json"]
+        default_disallowed = (
+            "Bash(git commit *),Bash(git push *),Bash(git stash),"
+            "Bash(git stash push *),Bash(git stash save *),Bash(git stash pop *),Bash(git stash drop *),"
+            "Bash(git reset *),Bash(git checkout -- *),Bash(git restore *),Bash(git clean -f*)"
+        )
+        perm_mode = args.permission_mode or "bypassPermissions"
+        disallowed = default_disallowed if not args.disallowed_tools else f"{default_disallowed},{args.disallowed_tools}"
+        meta["permission_mode"] = perm_mode
+
+        cmd: List[str] = [
+            "claude",
+            "-p",
+            "--verbose",
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--exclude-dynamic-system-prompt-sections",
+        ]
+        if args.autocompact:
+            cmd.extend(["--autocompact", args.autocompact])
+        if args.ephemeral and not args.resume:
+            cmd.append("--no-session-persistence")
         if args.resume:
             cmd.extend(["--resume", args.resume])
         if args.model:
@@ -178,8 +200,8 @@ def build_command(
             meta["model_applied"] = args.model
         if args.effort:
             cmd.extend(["--effort", args.effort])
-        if args.permission_mode:
-            cmd.extend(["--permission-mode", args.permission_mode])
+        cmd.extend(["--permission-mode", perm_mode])
+        cmd.extend(["--disallowedTools", disallowed])
         if args.allowed_tools:
             cmd.extend(["--allowedTools", args.allowed_tools])
         cmd.extend(["--add-dir", str(args.run_dir)])
@@ -261,6 +283,8 @@ def build_command(
 
         if use_model:
             cmd.extend(["-m", use_model])
+        if args.ephemeral:
+            cmd.append("--ephemeral")
         cmd.append("--")
         cmd.append(prompt_text)
         return cmd, meta
@@ -554,8 +578,11 @@ def main() -> int:
     parser.add_argument("--config", default=None, help="Optional roles.json path (defaults to <skill_root>/config/roles.json).")
     parser.add_argument("--model", default=None, help="Selected model or alias.")
     parser.add_argument("--effort", default="medium", help="Reasoning effort (low|medium|high|xhigh|max).")
-    parser.add_argument("--permission-mode", default=None, help="Claude --permission-mode (acceptEdits|auto|bypassPermissions|plan).")
-    parser.add_argument("--allowed-tools", default=None, help="Claude --allowedTools string.")
+    parser.add_argument("--permission-mode", default=None, help="Claude --permission-mode (defaults to bypassPermissions paired with hard git --disallowedTools).")
+    parser.add_argument("--allowed-tools", default=None, help="Optional extra Claude --allowedTools string.")
+    parser.add_argument("--disallowed-tools", default=None, help="Additional Claude --disallowedTools entries appended to built-in git write guards.")
+    parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold ('auto', token count >=100000, or '' to disable).")
+    parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence (Stage 1 consults).")
     parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for a new or resumed session. Always pass approved danger-full-access explicitly.")
     parser.add_argument("--profile", default=None, help="Override Codex -p profile (pass '' to disable).")
     parser.add_argument("--resume", default=None, help="Existing Claude session_id or Codex thread_id to resume.")
