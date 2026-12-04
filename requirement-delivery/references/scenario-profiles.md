@@ -15,4 +15,4 @@ Stage 0 先判定 `scenario_type` 裁剪流程；运行期可叠加 `paused` 与
 ## 2. 运行期修饰状态
 
 - **`paused` 挂起态**：等待外部评审（如产品审 Demo）期间需聊无关任务时，在 `meta.json` 记 `paused_from_stage` 并置 `current_stage = "paused"` 临时解锁；用户要求恢复时还原 `paused_from_stage` 重新锁定推进。
-- **分 `phases` 交付**：涉及 4–6+ 仓的超大改造可在 Stage 1 / Gate 1 拆为独立 Phase，每个 Phase 独立走完 `Stage 3 -> 4 -> 5 -> 6 -> Gate 4`，控制 diff 体积并避免上下文膨胀；全部完成后再终态清理并标记 `completed`。
+- **分 `phases` 交付与多工单批次台账**：涉及 4–6+ 仓的超大改造可在 Stage 1 / Gate 1 拆为独立 Phase，每个 Phase 独立走完 `Stage 3 -> 4 -> 5 -> 6 -> Gate 4`，全部完成后再终态清理并标记 `completed`。若单次合并处理多张独立工单，必须在 `01-requirement-spec.md` 顶部维护唯一工单台账（ID / 纳入范围 / 最新状态），交付前回查防遗漏。

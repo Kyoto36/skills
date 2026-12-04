@@ -218,6 +218,7 @@ def build_command(
                 cmd.extend(["-c", "features.respect_system_proxy=true"])
             if use_model:
                 cmd.extend(["-m", use_model])
+            cmd.append("--")
             cmd.append(prompt_text)
             return cmd, meta
 
@@ -237,6 +238,8 @@ def build_command(
             "-c",
             f"model_reasoning_effort={effort}",
         ]
+        for extra in args.extra_add_dir or []:
+            cmd.extend(["--add-dir", extra])
         if not _codex_proxy_already_enabled():
             cmd.extend(["-c", "features.respect_system_proxy=true"])
 
@@ -253,6 +256,7 @@ def build_command(
 
         if use_model:
             cmd.extend(["-m", use_model])
+        cmd.append("--")
         cmd.append(prompt_text)
         return cmd, meta
 
@@ -327,7 +331,83 @@ def _proxy_detected() -> bool:
     return False
 
 
-def run_env_check(config_path: Path, extra_tools_raw: str) -> int:
+def _detect_online_devices() -> Dict[str, List[str]]:
+    """Best-effort probe for connected physical devices (Android/HarmonyOS/iOS)."""
+    devices: Dict[str, List[str]] = {"android": [], "harmony": [], "ios": []}
+
+    if shutil.which("adb"):
+        try:
+            res = subprocess.run(["adb", "devices"], text=True, capture_output=True, timeout=4)
+            for ln in res.stdout.splitlines()[1:]:
+                parts = ln.strip().split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    devices["android"].append(parts[0])
+        except Exception:
+            pass
+
+    if shutil.which("hdc"):
+        try:
+            res = subprocess.run(["hdc", "list", "targets"], text=True, capture_output=True, timeout=4)
+            for ln in res.stdout.splitlines():
+                s = ln.strip()
+                if s and "[Empty]" not in s and "Empty" != s:
+                    devices["harmony"].append(s)
+        except Exception:
+            pass
+
+    if shutil.which("xcrun"):
+        try:
+            res = subprocess.run(
+                ["xcrun", "devicectl", "list", "devices", "--hide-default-columns", "--columns", "Name", "State"],
+                text=True, capture_output=True, timeout=5,
+            )
+            for ln in res.stdout.splitlines():
+                low = ln.lower()
+                if "unavailable" not in low and ("connected" in low or "available" in low):
+                    devices["ios"].append(ln.strip())
+        except Exception:
+            pass
+
+    return devices
+
+
+def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
+    """Read optional `readonly_deps` for the matching repo from `<run_dir>/meta.json`."""
+    meta_p = run_dir / "meta.json"
+    if not meta_p.is_file():
+        return []
+    try:
+        data = json.loads(meta_p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    ws_obj = data.get("workspace") or {}
+    root_path = Path(ws_obj.get("root_path") or workspace.parent).expanduser()
+    repos = ws_obj.get("repos") or []
+    deps: List[str] = []
+    ws_resolved = workspace.resolve()
+    for repo in repos:
+        if not isinstance(repo, dict):
+            continue
+        candidates = [repo.get("isolated_path"), repo.get("original_path")]
+        matched = False
+        for c in candidates:
+            if c and Path(c).expanduser().resolve() == ws_resolved:
+                matched = True
+                break
+        if not matched:
+            continue
+        for dep in repo.get("readonly_deps") or []:
+            if not isinstance(dep, str) or not dep.strip():
+                continue
+            dp = Path(dep).expanduser()
+            if not dp.is_absolute():
+                dp = (root_path / dp).resolve()
+            if dp.is_dir():
+                deps.append(str(dp))
+    return deps
+
+
+def run_env_check(config_path: Path, extra_tools_args: List[str], check_devices: bool = False) -> int:
     """Check local availability of configured CLI officer executables, baseline tools, and extra tools."""
     candidates: List[str] = ["git", "rg"]
     if config_path.is_file():
@@ -346,10 +426,11 @@ def run_env_check(config_path: Path, extra_tools_raw: str) -> int:
         except Exception:
             pass
 
-    for raw in (extra_tools_raw or "").split(","):
-        tool = raw.strip()
-        if tool:
-            candidates.append(tool)
+    for item in extra_tools_args or []:
+        for raw in item.split(","):
+            tool = raw.strip()
+            if tool:
+                candidates.append(tool)
 
     seen = set()
     uniq_tools: List[str] = []
@@ -367,12 +448,15 @@ def run_env_check(config_path: Path, extra_tools_raw: str) -> int:
         else:
             missing.append(t)
 
-    _emit({
+    payload: Dict[str, Any] = {
         "event": "env_check",
         "installed": installed,
         "missing": missing,
         "proxy_detected": _proxy_detected(),
-    })
+    }
+    if check_devices:
+        payload["devices"] = _detect_online_devices()
+    _emit(payload)
     return 0
 
 
@@ -381,7 +465,8 @@ def main() -> int:
         description="Launch a configured CLI officer with legal flags, _tmp logging, and JSON lifecycle events."
     )
     parser.add_argument("--check-env", action="store_true", help="Check configured CLI officers, git, rg, and --extra-tools availability.")
-    parser.add_argument("--extra-tools", default="", help="Comma-separated extra platform CLI tools to probe under --check-env.")
+    parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices (usable alone or with --check-env).")
+    parser.add_argument("--extra-tools", nargs="+", default=[], help="Extra platform CLI tools to probe under --check-env (comma- or space-separated).")
     parser.add_argument("--role", choices=["requirement_officer", "tech_officer", "qa_officer"])
     parser.add_argument("--tag", help="Short label unique among concurrent launches in this run, used for log and PID filenames.")
     parser.add_argument("--scope", type=_record_label, help="Stable name for the repo or platform used across a session.")
@@ -397,18 +482,21 @@ def main() -> int:
     parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for a new or resumed session. Always pass approved danger-full-access explicitly.")
     parser.add_argument("--profile", default=None, help="Override Codex -p profile (pass '' to disable).")
     parser.add_argument("--resume", default=None, help="Existing Claude session_id or Codex thread_id to resume.")
-    parser.add_argument("--extra-add-dir", action="append", default=[], help="Additional --add-dir paths for Claude.")
+    parser.add_argument("--extra-add-dir", action="append", default=[], help="Additional --add-dir paths for Claude/Codex.")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved argv/cwd/paths without spawning subprocess.")
     args = parser.parse_args()
 
     config_path = Path(args.config).expanduser().resolve() if args.config else DEFAULT_SKILL_ROOT / "config" / "roles.json"
 
     if args.check_env:
-        return run_env_check(config_path, args.extra_tools)
+        return run_env_check(config_path, args.extra_tools, check_devices=args.check_devices)
+    if args.check_devices:
+        _emit({"event": "device_check", "devices": _detect_online_devices()})
+        return 0
 
     for req_flag, req_val in (("--role", args.role), ("--tag", args.tag), ("--workspace", args.workspace), ("--run-dir", args.run_dir), ("--prompt-file", args.prompt_file)):
         if not req_val:
-            parser.error(f"{req_flag} is required unless --check-env is set")
+            parser.error(f"{req_flag} is required unless --check-env/--check-devices is set")
 
     workspace = Path(args.workspace).expanduser().resolve()
     run_dir = Path(args.run_dir).expanduser().resolve()
@@ -423,6 +511,12 @@ def main() -> int:
 
     args.workspace = str(workspace)
     args.run_dir = str(run_dir)
+    # Merge explicit --extra-add-dir with any repo-declared readonly_deps from meta.json
+    merged_extra: List[str] = list(args.extra_add_dir or [])
+    for dep_dir in _resolve_readonly_deps(run_dir, workspace):
+        if dep_dir not in merged_extra:
+            merged_extra.append(dep_dir)
+    args.extra_add_dir = merged_extra
     prompt_text = prompt_file.read_text(encoding="utf-8")
     role_cfg = _load_role_config(config_path, args.role)
     history_path = run_dir / "dispatch-history.jsonl"
@@ -485,6 +579,8 @@ def main() -> int:
                 stdin=subprocess.DEVNULL,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
+                close_fds=True,
+                start_new_session=True,
             )
         except OSError as exc:
             launch_error = str(exc)
