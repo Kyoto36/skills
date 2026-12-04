@@ -37,7 +37,7 @@ Stage 1 末尾筹谋司依难度与 `config/roles.json` `parameter_catalog` 选�
 | **Stage 3B+5 回归** | 督察司 (`codex`) | 按 `<scope>` 存 `thread_id` 用 `resume`；大重构终验或有漏检倾向时重置 |
 
 - **跨仓依赖与返工 DAG 铁律**：① 若子仓只读依赖共享库（如宿主仓依赖共享模块），在 `meta.json.workspace.repos[].readonly_deps` 声明路径，`dispatch_officer.py` 自动展开为 `--extra-add-dir` 防止空转；② 跨仓返工时，**无依赖同级仓可并行；若共享库新增/变更对外接口签名，必须先等共享库落盘后再派发下游宿主仓**，严禁上下游并发返工引发竞态。
-- **最小上下文铁律**：① **严禁外部 CLI 各司读 `SKILL.md`、`workflow-state-machine.md`、`role-dispatch.md`、`scenario-profiles.md` 或无关模板**；② 首轮仅传 1 页角色卡（`roles/tech-officer.md` 或 `qa-officer.md`）+ `01-delivery-brief.md` + 已查明文件路径与行号 + 禁扫无关仓 + 督察司所需那 1 行 [verification-matrix.md](./verification-matrix.md)；③ 续跑仅传增量 diff / 缺陷 ID / 用例 ID，**零文件重读**；④ 仓外临时文件必须报告以便登记 `meta.json.temp_paths`。
+- **最小上下文铁律**：① **严禁外部 CLI 各司读 `SKILL.md`、`workflow-state-machine.md`、`role-dispatch.md`、`scenario-profiles.md` 或无关模板**；② 首轮仅传 1 页角色卡（`roles/tech-officer.md` 或 `qa-officer.md`）+ `01-delivery-brief.md` + 已查明文件路径与行号 + 禁扫无关仓 + 督察司所需那 1 行 [verification-matrix.md](./verification-matrix.md)（若 `roles.qa_officer.device_qa_skill` 已配置且涉及真机验收，一并传入其路径，且 `dispatch_officer.py` 会自动将其目录加入 `--add-dir`）；③ 续跑仅传增量 diff / 缺陷 ID / 用例 ID，**零文件重读**；④ 仓外临时文件必须报告以便登记 `meta.json.temp_paths`。
 - **高风险断言交接**：Stage 3B 先写 `03-test-cases.md` 的断言小节并发送 `[MILESTONE] Stage 3B: 高风险断言已就绪`，随后继续写完整用例。主协调器在现有会话转交断言，或在 Stage 4 提示工造司交付前只读上述小节。若实现早于断言就绪，Gate 2 前在同一工造司会话补跑。快车道直接从已确认口径摘取关键断言，沿用现有交接。
 
 ```markdown

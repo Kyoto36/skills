@@ -296,6 +296,19 @@ def build_role_entry(
         entry["doc_output_skill"] = (
             str(Path(doc_skill_raw).expanduser()) if doc_skill_raw.strip() else ""
         )
+    elif role_key == "qa_officer":
+        cli_device_skill = getattr(args, "qa_device_skill", None)
+        if args.non_interactive:
+            device_skill_raw = cli_device_skill or ""
+        else:
+            device_skill_raw = (
+                cli_device_skill
+                if cli_device_skill is not None
+                else prompt_value("外挂真机自动化测试 Skill 路径 (可选，留空用内置矩阵)", "")
+            )
+        entry["device_qa_skill"] = (
+            str(Path(device_skill_raw).expanduser()) if device_skill_raw.strip() else ""
+        )
 
     entry["notes"] = ""
     if not args.non_interactive:
@@ -395,6 +408,11 @@ def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str)
         group.add_argument(
             "--req-doc-skill",
             help="Optional path to an external requirement-doc output SKILL.md for 筹谋司.",
+        )
+    elif prefix == "qa":
+        group.add_argument(
+            "--qa-device-skill",
+            help="Optional path to an external real-device QA SKILL.md for 督察司.",
         )
 
 

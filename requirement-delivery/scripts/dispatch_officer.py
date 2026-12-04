@@ -162,7 +162,11 @@ def build_command(
         "sandbox": None,
         "model_applied": None,
         "effort": args.effort,
+        "device_qa_skill": None,
     }
+    raw_device_skill = (role_cfg.get("device_qa_skill") or "").strip()
+    if raw_device_skill:
+        meta["device_qa_skill"] = str(Path(raw_device_skill).expanduser())
 
     if preset == "claude":
         cmd: List[str] = ["claude", "-p", "--verbose", "--output-format", "stream-json"]
@@ -511,14 +515,20 @@ def main() -> int:
 
     args.workspace = str(workspace)
     args.run_dir = str(run_dir)
-    # Merge explicit --extra-add-dir with any repo-declared readonly_deps from meta.json
+    # Merge explicit --extra-add-dir with repo readonly_deps and configured device_qa_skill dir
     merged_extra: List[str] = list(args.extra_add_dir or [])
     for dep_dir in _resolve_readonly_deps(run_dir, workspace):
         if dep_dir not in merged_extra:
             merged_extra.append(dep_dir)
+    role_cfg = _load_role_config(config_path, args.role)
+    raw_device_skill = (role_cfg.get("device_qa_skill") or "").strip()
+    if raw_device_skill:
+        dskill_path = Path(raw_device_skill).expanduser().resolve()
+        dskill_dir = str(dskill_path.parent if dskill_path.is_file() else dskill_path)
+        if Path(dskill_dir).is_dir() and dskill_dir not in merged_extra:
+            merged_extra.append(dskill_dir)
     args.extra_add_dir = merged_extra
     prompt_text = prompt_file.read_text(encoding="utf-8")
-    role_cfg = _load_role_config(config_path, args.role)
     history_path = run_dir / "dispatch-history.jsonl"
     if args.resume and (role_cfg.get("cli_preset") or "").strip().lower() == "codex":
         try:

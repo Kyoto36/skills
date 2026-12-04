@@ -40,6 +40,7 @@
       "title": "督察司",
       "binding_type": "prompt_role",
       "prompt_file": "roles/qa-officer.md",
+      "device_qa_skill": "",
       "selection_mode": "auto_by_requirement_officer",
       "default_model": "inherit",
       "parameter_catalog": {

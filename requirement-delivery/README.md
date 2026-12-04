@@ -79,12 +79,13 @@ requirement-delivery/
 # 交互式安装（推荐）
 ./scripts/install.sh
 
-# 混合模式预览示例（含给筹谋司挂载外部需求文档输出 Skill）
+# 混合模式预览示例（含给筹谋司外挂文档 Skill、给督察司外挂真机验收 Skill）
 ./scripts/install.sh --dry-run --non-interactive \
   --req-type custom_agent --req-agent my-pm-agent \
   --req-doc-skill /path/to/your-doc-output-skill/SKILL.md \
-  --tech-type cli_tool --tech-cli codex \
-  --qa-type cli_tool --qa-cli claude
+  --tech-type cli_tool --tech-cli claude \
+  --qa-type cli_tool --qa-cli codex \
+  --qa-device-skill /path/to/your-device-qa-skill/SKILL.md
 ```
 
 ## 已完成架构设计 (`v0.3.0`)
