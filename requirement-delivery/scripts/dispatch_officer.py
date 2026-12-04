@@ -310,38 +310,126 @@ RETRY_SIGNAL_RE = re.compile(
 )
 
 
-def _extract_milestones_from_raw(raw_line: str) -> List[str]:
-    """Extract `[MILESTONE] ...` lines from a raw stream-json/jsonl/plain line."""
-    found: List[str] = []
+def _extract_activity_from_raw(raw_line: str) -> Tuple[List[str], Optional[str]]:
+    """Extract (`[MILESTONE]` list, latest human-readable tool/step action) from a raw JSONL/plain line."""
+    milestones: List[str] = []
+    action: Optional[str] = None
     line = raw_line.strip()
     if not line:
-        return found
+        return milestones, None
     if line.startswith("{"):
         try:
             obj = json.loads(line)
         except Exception:
-            return found
+            return milestones, None
         if not isinstance(obj, dict):
-            return found
-        if obj.get("type") == "assistant":
+            return milestones, None
+        mtype = obj.get("type")
+        if mtype == "assistant":
             for blk in obj.get("message", {}).get("content", []):
-                if isinstance(blk, dict) and blk.get("type") == "text":
+                if not isinstance(blk, dict):
+                    continue
+                btype = blk.get("type")
+                if btype == "text":
                     for ln in str(blk.get("text", "")).splitlines():
                         s = ln.strip()
                         if s.startswith("[MILESTONE]"):
-                            found.append(s)
-        elif obj.get("type") == "item.completed":
+                            milestones.append(s)
+                elif btype == "tool_use":
+                    tname = str(blk.get("name") or "Tool")
+                    inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+                    if tname == "Bash":
+                        cmd_1 = str(inp.get("command") or "").strip().splitlines()
+                        snippet = cmd_1[0].strip()[:100] if cmd_1 else ""
+                        action = f"Bash: {snippet}" if snippet else "Bash"
+                    elif "file_path" in inp or "path" in inp:
+                        fp = str(inp.get("file_path") or inp.get("path") or "")
+                        short_fp = "/".join(Path(fp).parts[-2:]) if fp else ""
+                        action = f"{tname}: {short_fp}" if short_fp else tname
+                    else:
+                        action = tname
+        elif mtype in ("item.started", "item.completed"):
             item = obj.get("item", {})
-            if isinstance(item, dict) and item.get("type") == "agent_message":
-                txt = item.get("text") or item.get("message") or ""
-                if isinstance(txt, str):
-                    for ln in txt.splitlines():
-                        s = ln.strip()
-                        if s.startswith("[MILESTONE]"):
-                            found.append(s)
+            if isinstance(item, dict):
+                itype = item.get("type")
+                if itype == "agent_message" and mtype == "item.completed":
+                    txt = item.get("text") or item.get("message") or ""
+                    if isinstance(txt, str):
+                        for ln in txt.splitlines():
+                            s = ln.strip()
+                            if s.startswith("[MILESTONE]"):
+                                milestones.append(s)
+                elif itype in ("command_execution", "CommandExecution"):
+                    raw_cmd = item.get("command")
+                    if isinstance(raw_cmd, list):
+                        cmd_str = " ".join(str(x) for x in raw_cmd)
+                    else:
+                        cmd_str = str(raw_cmd or "")
+                    first_ln = cmd_str.strip().splitlines()
+                    snippet = first_ln[-1].strip()[:100] if first_ln else ""
+                    action = f"Bash: {snippet}" if snippet else "Bash"
+                elif itype in ("file_change", "FileChange"):
+                    action = "Edit files"
     elif line.startswith("[MILESTONE]"):
-        found.append(line)
-    return found
+        milestones.append(line)
+    return milestones, action
+
+
+def _pid_alive(pid: Optional[int]) -> bool:
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _write_status_atomic(status_path: Path, data: Dict[str, Any]) -> None:
+    tmp_p = status_path.with_suffix(".status.tmp")
+    try:
+        tmp_p.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp_p, status_path)
+    except OSError:
+        pass
+
+
+def run_status_report(run_dir: Path) -> int:
+    """Read `<run_dir>/_tmp/*.status.json` and emit an instant live snapshot of all officers."""
+    tmp_dir = run_dir / "_tmp"
+    officers: List[Dict[str, Any]] = []
+    now_epoch = time.time()
+    if tmp_dir.is_dir():
+        for sp in sorted(tmp_dir.glob("*.status.json")):
+            try:
+                st = json.loads(sp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(st, dict):
+                continue
+            pid = st.get("pid")
+            alive = _pid_alive(pid) if st.get("state") == "running" else False
+            started_epoch = st.get("started_epoch")
+            last_act_epoch = st.get("last_activity_epoch") or started_epoch
+            if st.get("state") == "running":
+                if isinstance(started_epoch, (int, float)):
+                    st["elapsed_seconds"] = round(max(0.0, now_epoch - started_epoch), 1)
+                if isinstance(last_act_epoch, (int, float)):
+                    st["idle_seconds"] = round(max(0.0, now_epoch - last_act_epoch), 1)
+                st["alive"] = alive
+                if not alive:
+                    st["state"] = "exited_unrecorded"
+            officers.append(st)
+    running = [o for o in officers if o.get("state") == "running"]
+    _emit({
+        "event": "status_snapshot",
+        "running_count": len(running),
+        "total_count": len(officers),
+        "officers": officers,
+    })
+    return 0
 
 
 def _scan_log_summary(
@@ -473,18 +561,58 @@ def _wait_with_result_grace(
     grace_seconds: float = 15.0,
     role: Optional[str] = None,
     tag: Optional[str] = None,
+    scope: Optional[str] = None,
+    status_path: Optional[Path] = None,
+    started_epoch: Optional[float] = None,
     stream_events: bool = False,
-) -> Tuple[int, bool]:
-    """Wait for `proc`, optionally streaming `[MILESTONE]` / `retry_warning` to stdout, and reap hung Claude groups."""
+) -> Tuple[int, bool, int, Optional[str]]:
+    """Wait for `proc`, track live tool/milestone activity to `.status.json`, and reap hung Claude groups."""
     offset = 0
     result_seen_at: Optional[float] = None
     result_is_error = False
     last_retry_emit: Optional[float] = None
+    step_count = 0
+    retry_count = 0
+    last_action: Optional[str] = "initializing"
+    last_milestone: Optional[str] = None
+    t_start_epoch = started_epoch or time.time()
+    last_activity_epoch = t_start_epoch
+    last_status_flush = 0.0
+
+    def _flush_status(state: str = "running", exit_code: Optional[int] = None) -> None:
+        nonlocal last_status_flush
+        if status_path is None:
+            return
+        now_ep = time.time()
+        last_status_flush = time.monotonic()
+        payload: Dict[str, Any] = {
+            "tag": tag,
+            "role": role,
+            "scope": scope,
+            "preset": preset,
+            "pid": proc.pid,
+            "state": state,
+            "started_epoch": round(t_start_epoch, 2),
+            "last_activity_epoch": round(last_activity_epoch, 2),
+            "elapsed_seconds": round(max(0.0, now_ep - t_start_epoch), 1),
+            "idle_seconds": round(max(0.0, now_ep - last_activity_epoch), 1),
+            "step_count": step_count,
+            "retry_count": retry_count,
+            "last_action": last_action,
+            "last_milestone": last_milestone,
+        }
+        if exit_code is not None:
+            payload["exit_code"] = exit_code
+        _write_status_atomic(status_path, payload)
+
+    _flush_status("running")
 
     def _drain_lines() -> None:
         nonlocal offset, result_seen_at, result_is_error, last_retry_emit
+        nonlocal step_count, retry_count, last_action, last_milestone, last_activity_epoch
         if not log_path.is_file():
             return
+        dirty = False
         try:
             size = log_path.stat().st_size
             if size <= offset:
@@ -501,11 +629,23 @@ def _wait_with_result_grace(
                         break
                     offset = fh.tell()
                     raw = raw_bytes.decode("utf-8", errors="replace")
-                    if stream_events:
-                        for ms in _extract_milestones_from_raw(raw):
-                            _emit({"event": "milestone", "role": role, "tag": tag, "milestone": ms})
+                    last_activity_epoch = time.time()
+                    ms_list, act = _extract_activity_from_raw(raw)
+                    if act:
+                        step_count += 1
+                        last_action = act
+                        dirty = True
+                    if ms_list:
+                        last_milestone = ms_list[-1]
+                        dirty = True
+                        if stream_events:
+                            for ms in ms_list:
+                                _emit({"event": "milestone", "role": role, "tag": tag, "milestone": ms})
+                    if RETRY_SIGNAL_RE.search(raw):
+                        retry_count += 1
+                        dirty = True
                         now = time.monotonic()
-                        if (last_retry_emit is None or (now - last_retry_emit) >= 10.0) and RETRY_SIGNAL_RE.search(raw):
+                        if stream_events and (last_retry_emit is None or (now - last_retry_emit) >= 10.0):
                             last_retry_emit = now
                             _emit({"event": "retry_warning", "role": role, "tag": tag, "detail": raw.strip()[:240]})
                     if preset == "claude" and result_seen_at is None:
@@ -520,12 +660,18 @@ def _wait_with_result_grace(
                                 pass
         except OSError:
             pass
+        if dirty:
+            _flush_status("running")
 
     while True:
         rc = proc.poll()
         _drain_lines()
         if rc is not None:
-            return rc, False
+            _flush_status("finished", exit_code=rc)
+            return rc, False, step_count, last_action
+
+        if (time.monotonic() - last_status_flush) >= 5.0:
+            _flush_status("running")
 
         if preset == "claude" and result_seen_at is not None and (time.monotonic() - result_seen_at) >= grace_seconds:
             try:
@@ -552,7 +698,9 @@ def _wait_with_result_grace(
                 except subprocess.TimeoutExpired:
                     pass
             _drain_lines()
-            return (1 if result_is_error else 0), True
+            final_rc = 1 if result_is_error else 0
+            _flush_status("finished", exit_code=final_rc)
+            return final_rc, True, step_count, last_action
 
         time.sleep(0.5)
 
@@ -703,6 +851,7 @@ def main() -> int:
     )
     parser.add_argument("--check-env", action="store_true", help="Check configured CLI officers, git, rg, and --extra-tools availability.")
     parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices (usable alone or with --check-env).")
+    parser.add_argument("--status", action="store_true", help="Print live step/action/idle snapshot for all officers in --run-dir.")
     parser.add_argument("--extra-tools", nargs="+", default=[], help="Extra platform CLI tools to probe under --check-env (comma- or space-separated).")
     parser.add_argument("--role", choices=["requirement_officer", "tech_officer", "qa_officer"])
     parser.add_argument("--tag", help="Short label unique among concurrent launches in this run, used for log and PID filenames.")
@@ -733,6 +882,10 @@ def main() -> int:
     if args.check_devices:
         _emit({"event": "device_check", "devices": _detect_online_devices()})
         return 0
+    if args.status:
+        if not args.run_dir:
+            parser.error("--run-dir is required with --status")
+        return run_status_report(Path(args.run_dir).expanduser().resolve())
 
     for req_flag, req_val in (("--role", args.role), ("--tag", args.tag), ("--workspace", args.workspace), ("--run-dir", args.run_dir), ("--prompt-file", args.prompt_file)):
         if not req_val:
@@ -778,6 +931,7 @@ def main() -> int:
     tag = _sanitize_tag(args.tag)
     log_path = tmp_dir / f"{tag}.jsonl"
     pid_path = tmp_dir / f"{tag}.pid"
+    status_path = tmp_dir / f"{tag}.status.json"
 
     if args.dry_run:
         redacted_argv = argv[:-1] + [f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"]
@@ -815,8 +969,11 @@ def main() -> int:
         "sandbox": meta["sandbox"],
     }
     t0 = time.monotonic()
+    t0_epoch = time.time()
     launch_error = None
     reaped_after_result = False
+    step_count = 0
+    last_action: Optional[str] = None
     with log_path.open("wb") as log_fh:
         _append_history(history_path, "started", dispatch)
         try:
@@ -842,11 +999,20 @@ def main() -> int:
                 "cwd": str(workspace),
                 "log_path": str(log_path),
                 "pid_file": str(pid_path),
+                "status_file": str(status_path),
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
             })
-            rc, reaped_after_result = _wait_with_result_grace(
-                proc, log_path, meta["preset"], role=args.role, tag=tag, stream_events=True
+            rc, reaped_after_result, step_count, last_action = _wait_with_result_grace(
+                proc,
+                log_path,
+                meta["preset"],
+                role=args.role,
+                tag=tag,
+                scope=args.scope,
+                status_path=status_path,
+                started_epoch=t0_epoch,
+                stream_events=True,
             )
 
     prior_turns = _count_prior_resume_turns(history_path, args.resume)
@@ -889,6 +1055,8 @@ def main() -> int:
         "last_message_file": str(last_msg_path) if last_msg_path else None,
         "last_message_preview": last_message[:400] if last_message else None,
         "usage": usage_summary,
+        "step_count": step_count,
+        "last_action": last_action,
         "turn_index": turn_index,
         "recommend_fresh_session": recommend_fresh,
         "reaped_after_result": reaped_after_result,

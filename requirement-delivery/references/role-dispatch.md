@@ -50,12 +50,22 @@ Stage 1 末尾筹谋司依难度与 `config/roles.json` `parameter_catalog` 选�
 - Guardrails: <允许的构建/测试命令、禁 commit、登记 temp_paths、DoD>
 ```
 
-## 4. `[MILESTONE]`、单进程流式调度与结论直读
+## 4. 零 Token 事件驱动节点上报与结论直读（免心跳轮询、杜绝静默黑洞）
 
-prompt 要求 CLI 仅在关键节点单行输出 `[MILESTONE] <阶段>: <一句话进展>`。统一使用 [dispatch_officer.py](../scripts/dispatch_officer.py) 启动外部 CLI（单进程内置实时向 stdout 透传 `milestone` 与 `retry_warning` 事件，结束自动将末条回复落盘至 `<run_dir>/_tmp/<tag>.last.md` 并在 `finished` 返回 `last_message_preview`、`usage` 与 `recommend_fresh_session`；**主控直接读 `last_message_preview` 或 `<tag>.last.md`，严禁手写脚本解析几 MB 的 `.jsonl`**；超长任务仍可按需附挂 [watch_milestone.py](../scripts/watch_milestone.py)）：
+**严禁手拼裸 `claude -p` 或 `codex exec` 命令**（裸 `claude -p` 默认全缓冲 0 字节直到退出，且绕过 3 轮/4M 熔断）；**严禁用 `schedule` 定时心跳轮询烧 Token**。统一采用 **`dispatch_officer.py` + 单实例 `watch_milestone.py --run-dir` 进程退出事件唤醒架构**：
+- **为什么必须配对单实例 `watch_milestone.py --run-dir`？**
+  宿主（如 Antigravity）中，未结束的后台进程向 stdout 打字只会写入后台 `task.log`，**不会唤醒主控向用户发消息**；只有**某个后台进程退出（exit）**才会触发宿主的 Reactive Wakeup 零成本唤醒主控！
+- **零 Token 阻塞 + 自动阶段节点兜底（哪怕模型忘记写 `[MILESTONE]` 也必报！）**：
+  1. 派发 1～N 路后台 `dispatch_officer.py`（`WaitMsBeforeAsync=500`）的**同一轮并行工具调用中**，固定附带启动 **1 个**统一监听器：`python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"`（`WaitMsBeforeAsync=500`，游标自动持久化在 `_tmp/watch-cursor.json`，无需手传 `--offset` 或 `--pid`，多路并发也只需挂 **1 个** watcher）。
+  2. `watch_milestone.py` 在操作系统层休眠（**等待期间消耗 0 LLM Token**），同时监听全部在跑官署的 `.jsonl`：一旦任一官署输出显式 `[MILESTONE]`，**或**自动跨入确定性阶段节点（首次改码 `[AUTO-NODE] 开始修改代码` / 首次构建或单测 `[AUTO-NODE] 进入编译/测试验证`），**或**遇到 `503/Reconnecting` 重试告警，合并 1.8 秒并发窗口后**立即退出（`rc=0`）**并返回 `triggers` + 全员实时快照（`step_count`、`elapsed_seconds`、`idle_seconds`、`last_action`）！
+  3. 宿主因 watcher 进程退出被**即时唤醒**：主控向用户输出 1–2 句可见节点简报并更新 `update_focus`；若返回 `running_count > 0`，立即续挂下一棒 `python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"`（若所有官署已结束，watcher 会自动返回 `all_finished` 退出，绝不残留）。只有当整整 300 秒没有任何新阶段节点推进时，才会触发一次 `stall_check` 兜底检查是否单测假死（`idle_seconds >= 240`）。
+- **结论直读**：`dispatch_officer.py` 结束自动将末条回复落盘至 `<run_dir>/_tmp/<tag>.last.md` 并在 `finished` 返回 `last_message_preview`、`usage`、`turn_index` 与 `recommend_fresh_session`；**主控直接读 `last_message_preview` 或 `<tag>.last.md`，严禁手写脚本解析 `.jsonl`**。
+
 ```bash
-python3 <skill_dir>/scripts/dispatch_officer.py --role tech_officer|qa_officer --tag <tag> --scope <scope> --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt" --effort low|medium|high [--permission-mode acceptEdits --allowed-tools "..."] [--sandbox read-only|workspace-write|danger-full-access] [--resume <id>] [--reason-code <缺陷ID或简短原因代码>]
-python3 <skill_dir>/scripts/watch_milestone.py --log "<run_dir>/_tmp/<tag>.jsonl" --offset <offset> --pid <cli_pid> --timeout 300
+# 1. 启动 1~N 路外部官署（WaitMsBeforeAsync=500）
+python3 <skill_dir>/scripts/dispatch_officer.py --role tech_officer|qa_officer --tag <tag> --scope <scope> --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt" --effort low|medium|high [--sandbox read-only|workspace-write|danger-full-access] [--resume <id>] [--reason-code <缺陷ID>]
+
+# 2. 同轮并行挂载 1 个零 Token 事件驱动节点监听器（触发节点自动退出唤醒主控；running_count>0 时原样续挂）
+python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"
 ```
-- `completed`/主任务完：必要时 `manage_task(kill)` 停 watcher 并验收；`process_exited`：CLI 提前退出，立刻读日志尾部排障；`milestone`：播报 1–2 行并用 `next_offset` 续挂 watcher；`retry_warning`：CLI 遇到 `Reconnecting`/`503`/`overloaded` 重试，立即向用户播报当前重试状态并续挂或评估切换；`timeout`（默认 300s 无新节点）：结合 `recent_activity`、日志尾部与 `git status --short` 播报卡点决定排障或续挂。
 - 并发派发使用不同的 `--tag`，同一端续跑沿用 `--scope`。调度器在 `<run_dir>/dispatch-history.jsonl` 留下启动和结束事件，按派发 ID 配对，记录执行范围、时间、耗时、退出码、会话、执行参数和可选原因代码。返工用脱敏的缺陷 ID 或简短代码，例如 `QA-02`，记录预期外部阻塞时同样可用简短代码。轮次和耗时以该记录为准。完整 prompt 和 CLI 日志仍按 `_tmp/` 生命周期清理。
