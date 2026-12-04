@@ -13,10 +13,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+RETRY_SIGNAL_RE = re.compile(
+    r"(?:Reconnecting\s+\d+/\d+|api_retry|overloaded_error|HTTP\s+503|status\s+503|rate_limit_error)",
+    re.I,
+)
 
 
 def is_pid_alive(pid: int) -> bool:
@@ -169,6 +175,13 @@ def _drain_new_bytes(
                     "next_offset": current_offset,
                     "total_events_since_offset": total_events,
                 }
+            if RETRY_SIGNAL_RE.search(raw):
+                return current_offset, total_events, {
+                    "event": "retry_warning",
+                    "detail": raw.strip()[:240],
+                    "next_offset": current_offset,
+                    "total_events_since_offset": total_events,
+                }
     return current_offset, total_events, None
 
 
@@ -238,7 +251,7 @@ def main() -> int:
     )
     parser.add_argument("--log", required=True, help="Path to the background task log file.")
     parser.add_argument("--offset", type=int, default=0, help="Byte offset to resume tailing from.")
-    parser.add_argument("--timeout", type=int, default=600, help="Silence fallback timeout in seconds (default: 600).")
+    parser.add_argument("--timeout", type=int, default=300, help="Silence fallback timeout in seconds (default: 300).")
     parser.add_argument("--prefix", default="[MILESTONE]", help="Milestone marker prefix at start of assistant text line.")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="Polling interval inside watcher process.")
     parser.add_argument("--pid", type=int, default=None, help="Optional CLI PID to watch for unexpected early exit.")

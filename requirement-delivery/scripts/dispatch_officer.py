@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -324,6 +325,78 @@ def _scan_log_summary(log_path: Path) -> Tuple[Optional[str], Optional[str], Opt
     return session_id, thread_id, last_milestone
 
 
+def _wait_with_result_grace(
+    proc: subprocess.Popen,
+    log_path: Path,
+    preset: str,
+    grace_seconds: float = 15.0,
+) -> Tuple[int, bool]:
+    """Wait for `proc`; for Claude stream-json, reap hung process group after final `result` + grace window."""
+    if preset != "claude":
+        return proc.wait(), False
+
+    offset = 0
+    result_seen_at: Optional[float] = None
+    result_is_error = False
+
+    while True:
+        rc = proc.poll()
+        if rc is not None:
+            return rc, False
+
+        if result_seen_at is None and log_path.is_file():
+            try:
+                size = log_path.stat().st_size
+                if size > offset:
+                    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+                        fh.seek(offset)
+                        chunk = fh.read()
+                        offset = fh.tell()
+                    for raw in chunk.splitlines():
+                        s = raw.strip()
+                        if not s.startswith("{"):
+                            continue
+                        try:
+                            obj = json.loads(s)
+                        except Exception:
+                            continue
+                        if isinstance(obj, dict) and obj.get("type") == "result":
+                            result_seen_at = time.monotonic()
+                            result_is_error = bool(obj.get("is_error"))
+                            break
+            except OSError:
+                pass
+
+        if result_seen_at is not None and (time.monotonic() - result_seen_at) >= grace_seconds:
+            # Claude already emitted final result, but a child (e.g., Gradle daemon) is keeping it hung.
+            try:
+                pgid = os.getpgid(proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    pgid = os.getpgid(proc.pid)
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            return (1 if result_is_error else 0), True
+
+        time.sleep(0.5)
+
+
 def _emit(payload: Dict[str, Any]) -> None:
     os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
@@ -580,6 +653,7 @@ def main() -> int:
     }
     t0 = time.monotonic()
     launch_error = None
+    reaped_after_result = False
     with log_path.open("wb") as log_fh:
         _append_history(history_path, "started", dispatch)
         try:
@@ -608,7 +682,7 @@ def main() -> int:
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
             })
-            rc = proc.wait()
+            rc, reaped_after_result = _wait_with_result_grace(proc, log_path, meta["preset"])
 
     session_id, thread_id, last_milestone = _scan_log_summary(log_path)
     elapsed = round(time.monotonic() - t0, 2)
@@ -618,6 +692,7 @@ def main() -> int:
         "elapsed_seconds": elapsed,
         "session_id": _audit_id(session_id),
         "thread_id": _audit_id(thread_id),
+        "reaped_after_result": reaped_after_result,
     })
     if launch_error is not None:
         _emit({"event": "error", "message": launch_error})
@@ -631,6 +706,7 @@ def main() -> int:
         "session_id": session_id,
         "thread_id": thread_id,
         "last_milestone": last_milestone,
+        "reaped_after_result": reaped_after_result,
         "log_path": str(log_path),
         "dispatch_id": dispatch["dispatch_id"],
     })
