@@ -2,6 +2,7 @@
 
 ## 选路径与准备
 
+- **唯一默认驱动路径（USB 优先）**：iPhone 真机自动化一律优先走 **USB + 独立签名 XCUITest Runner（`xcodebuild test-without-building`）**，**严禁依赖需要 Wi-Fi 的 iPhone 镜像（iPhone Mirroring）**，避免主机关闭 Wi-Fi 时阻塞验收。
 - 有可复用的真机 UI Test scheme 时，先确认 Test action 包含所需用例，并核对它将测试哪个 App 构建。若必须验证已签名的 Release，且现有 scheme 会构建或安装另一个版本，使用独立 XCTest runner 控制已安装的候选包。模拟器、投屏和仅启动 App 不能代替真机交互证据。
 - 用 `xcrun devicectl list devices` 找已配对的 iPhone，再用 `xcodebuild -project "$qa_runner_project" -scheme "$qa_runner_scheme" -showdestinations` 确认 Xcode 的真机 destination。两条命令返回的设备标识可能不同，分别记录。设备应保持可连接，并提前完成信任、解锁及 Developer Mode 等一次性设置。出现系统级确认时保留错误和当前阶段，确认完成后继续跑剩余步骤。 [Apple 的设备配对说明](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub) · [Developer Mode 设置](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 - 准备有权使用的测试会话。验证账号内页面时优先保留当前登录，不卸载候选 App；正常覆盖要求兼容的签名和应用身份。签名、配对或启动前置条件缺失时，按实际错误定位，避免把结果归为产品失败。
