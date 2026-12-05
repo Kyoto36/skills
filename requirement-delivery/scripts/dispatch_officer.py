@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Unified, quote-safe CLI officer launcher for `requirement-delivery`.
+"""Unified, quote-safe CLI officer launcher for `requirement-delivery` v1.0.0.
 
-Builds legal `claude -p`, `codex exec`, `codex exec resume`, `gemini -p`, or
-custom commands directly from `config/roles.json`, stores prompt/log/PID files
-under `<run_dir>/_tmp/`, emits immediate JSON metadata (`started`) so
-`watch_milestone.py` can attach via `--pid`, and extracts `session_id` /
-`thread_id` + last `[MILESTONE]` upon completion (`finished`). A small
-dispatch history survives cleanup of the raw logs.
+Key v1.0.0 upgrades:
+- Dynamic role registry from `config/roles.json` (no hardcoded 3-role enum).
+- Pluggable provider adapters (`claude`, `codex`, `agy`, `gemini`, `custom`) under `scripts/adapters/`.
+- Baseline + runtime dynamic model/effort routing (`--tier` resolved via `default_routing`,
+  overridable via `--model`/`--effort` with `--escalation-reason` logged to dispatch-history.jsonl).
+- Pre- and post-dispatch Git dirty audits across BOTH main workspace and `readonly_deps`,
+  plus optional `--allowed-paths` fence validation and `--isolate-shard` worktree isolation.
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -22,11 +24,19 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 
-DEFAULT_SKILL_ROOT = Path(__file__).resolve().parent.parent
+from adapters import get_adapter
+from adapters.base import RETRY_SIGNAL_RE
+from probe_env import detect_online_devices, probe_baseline_tools
+
+
+DEFAULT_SKILL_ROOT = SCRIPT_DIR.parent
 SANDBOX_MODES = ("workspace-write", "read-only", "danger-full-access")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 
@@ -38,12 +48,16 @@ def _sanitize_tag(raw: str) -> str:
 
 def _record_label(raw: str) -> str:
     if not LABEL.fullmatch(raw):
-        raise argparse.ArgumentTypeError("Use 1–80 letters, digits, dots, underscores or hyphens, starting with a letter or digit.")
+        raise argparse.ArgumentTypeError("Use 1–80 letters, digits, dots, underscores or hyphens, starting a letter or digit.")
     return raw
 
 
 def _audit_id(value: Optional[str]) -> Optional[str]:
     return value if value and LABEL.fullmatch(value) else None
+
+
+def _emit(payload: Dict[str, Any]) -> None:
+    os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def _append_history(path: Path, event: str, fields: Dict[str, Any]) -> None:
@@ -52,13 +66,63 @@ def _append_history(path: Path, event: str, fields: Dict[str, Any]) -> None:
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         **fields,
     }
-    # Both parallel roles append a complete record in one write.
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
         os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
     finally:
         os.close(fd)
+
+
+def _load_roles_data(config_path: Path) -> Dict[str, Any]:
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Role config not found: {config_path}")
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("roles"), dict):
+        raise ValueError(f"Invalid roles config schema: {config_path}")
+    return data
+
+
+def _load_role_config(config_path: Path, role: str) -> Dict[str, Any]:
+    roles = _load_roles_data(config_path)["roles"]
+    if role not in roles:
+        raise KeyError(f"Role '{role}' not found in {config_path}. Configured roles: {', '.join(sorted(roles))}")
+    return roles[role]
+
+
+def _resolve_provider(role_cfg: Dict[str, Any]) -> str:
+    return (role_cfg.get("provider") or role_cfg.get("cli_preset") or "").strip().lower()
+
+
+def _resolve_model_and_effort(
+    role_cfg: Dict[str, Any],
+    tier: Optional[str],
+    cli_model: Optional[str],
+    cli_effort: Optional[str],
+) -> Tuple[Optional[str], Optional[str], str]:
+    """Resolve effective (model, effort, source_note) supporting default_routing + dynamic overrides."""
+    routing = role_cfg.get("default_routing") if isinstance(role_cfg.get("default_routing"), dict) else {}
+    tier_entry = routing.get(tier) if (tier and isinstance(routing.get(tier), dict)) else None
+
+    # Fixed mode locks to fixed_model/default_routing unless absent
+    sel_mode = str(role_cfg.get("selection_mode") or "auto_with_baseline")
+    base_model = (tier_entry or {}).get("model") or role_cfg.get("fixed_model")
+    base_effort = (tier_entry or {}).get("effort")
+
+    if sel_mode == "fixed" and role_cfg.get("fixed_model"):
+        eff_model = str(role_cfg["fixed_model"])
+        eff_effort = cli_effort or base_effort or "medium"
+        return eff_model, eff_effort, "fixed"
+
+    eff_model = cli_model or (str(base_model) if base_model else None)
+    eff_effort = cli_effort or (str(base_effort) if base_effort else "medium")
+    if cli_model:
+        source = f"runtime_override(tier={tier or 'none'})"
+    elif tier_entry:
+        source = f"baseline_routing({tier})"
+    else:
+        source = "default"
+    return eff_model, eff_effort, source
 
 
 def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> None:
@@ -72,12 +136,14 @@ def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> Non
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if (not isinstance(row, dict)
-                        or row.get("event") != "finished"
-                        or row.get("preset") != "codex"
-                        or row.get("role") != args.role
-                        or args.resume != row.get("thread_id")
-                        or row.get("sandbox") not in SANDBOX_MODES):
+                if (
+                    not isinstance(row, dict)
+                    or row.get("event") != "finished"
+                    or row.get("preset") != "codex"
+                    or row.get("role") != args.role
+                    or args.resume != row.get("thread_id")
+                    or row.get("sandbox") not in SANDBOX_MODES
+                ):
                     continue
                 matched_thread = True
                 if args.scope is None or row.get("scope") == args.scope:
@@ -85,7 +151,7 @@ def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> Non
 
     if latest is None:
         if matched_thread and args.sandbox is None:
-            raise ValueError("No sandbox recorded for this thread in the requested scope. Pass the sandbox approved for that scope explicitly.")
+            raise ValueError("No sandbox recorded for this thread in the requested scope. Pass --sandbox explicitly.")
         return
 
     if args.scope is None and isinstance(latest.get("scope"), str):
@@ -97,282 +163,108 @@ def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> Non
     args.sandbox = latest["sandbox"]
 
 
-def _codex_home() -> Path:
-    env = os.environ.get("CODEX_HOME", "").strip()
-    return Path(env).expanduser() if env else Path.home() / ".codex"
-
-
-def _codex_profile_exists(profile: str) -> bool:
-    if not profile:
-        return False
-    ch = _codex_home()
-    # Codex Profile v2: $CODEX_HOME/<name>.config.toml
-    if (ch / f"{profile}.config.toml").is_file():
-        return True
-    # Legacy profile section inside config.toml
-    cfg = ch / "config.toml"
-    if cfg.is_file():
-        try:
-            text = cfg.read_text(encoding="utf-8", errors="ignore")
-            if re.search(rf"(?m)^\[profiles\.{re.escape(profile)}\]\s*$", text):
-                return True
-        except OSError:
-            pass
-    return False
-
-
-def _codex_proxy_already_enabled() -> bool:
-    cfg = _codex_home() / "config.toml"
-    if not cfg.is_file():
-        return False
+def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
+    """Read optional `readonly_deps` for the matching repo from `<run_dir>/meta.json`."""
+    meta_p = run_dir / "meta.json"
+    if not meta_p.is_file():
+        return []
     try:
-        text = cfg.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return bool(re.search(r"(?m)^\s*respect_system_proxy\s*=\s*true\b", text))
+        data = json.loads(meta_p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    ws_obj = data.get("workspace") or {}
+    root_path = Path(ws_obj.get("root_path") or workspace.parent).expanduser()
+    repos = ws_obj.get("repos") or []
+    deps: List[str] = []
+    ws_resolved = workspace.resolve()
+    for repo in repos:
+        if not isinstance(repo, dict):
+            continue
+        candidates = [repo.get("isolated_path"), repo.get("original_path")]
+        if not any(c and Path(c).expanduser().resolve() == ws_resolved for c in candidates):
+            continue
+        for dep in repo.get("readonly_deps") or []:
+            if not isinstance(dep, str) or not dep.strip():
+                continue
+            dp = Path(dep).expanduser()
+            if not dp.is_absolute():
+                dp = (root_path / dp).resolve()
+            if dp.is_dir():
+                deps.append(str(dp))
+    return deps
 
 
-def _load_role_config(config_path: Path, role: str) -> Dict[str, Any]:
-    if not config_path.is_file():
-        raise FileNotFoundError(f"Role config not found: {config_path}")
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    roles = data.get("roles", {})
-    if role not in roles:
-        raise KeyError(f"Role '{role}' not found in {config_path}")
-    return roles[role]
-
-
-def build_command(
-    args: argparse.Namespace,
-    role_cfg: Dict[str, Any],
-    prompt_text: str,
-) -> Tuple[List[str], Dict[str, Any]]:
-    """Construct argv list (no shell quoting hazards) and metadata."""
-    preset = (role_cfg.get("cli_preset") or "").strip().lower()
-    if role_cfg.get("binding_type") != "cli_tool":
-        raise ValueError(
-            f"Role '{args.role}' has binding_type='{role_cfg.get('binding_type')}', expected 'cli_tool'."
+def _git_dirty_paths(repo_dir: Path) -> Optional[Set[str]]:
+    """Return set of dirty paths in a Git repo via `git status --porcelain`, or None if not a git repo."""
+    if not repo_dir.is_dir():
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "status", "--porcelain", "-uall"],
+            cwd=str(repo_dir),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=6,
         )
-
-    catalog = role_cfg.get("parameter_catalog", {}) or {}
-    meta: Dict[str, Any] = {
-        "preset": preset,
-        "resume": args.resume,
-        "profile_applied": None,
-        "profile_warning": None,
-        "sandbox": None,
-        "model_applied": None,
-        "effort": args.effort,
-        "device_qa_skill": None,
-    }
-    raw_device_skill = (role_cfg.get("device_qa_skill") or "").strip()
-    if raw_device_skill:
-        meta["device_qa_skill"] = str(Path(raw_device_skill).expanduser())
-
-    if preset == "claude":
-        default_disallowed = (
-            "Bash(git commit *),Bash(git push *),Bash(git stash),"
-            "Bash(git stash push *),Bash(git stash save *),Bash(git stash pop *),Bash(git stash drop *),"
-            "Bash(git reset *),Bash(git checkout -- *),Bash(git restore *),Bash(git clean -f*)"
-        )
-        perm_mode = args.permission_mode or "bypassPermissions"
-        disallowed = default_disallowed if not args.disallowed_tools else f"{default_disallowed},{args.disallowed_tools}"
-        meta["permission_mode"] = perm_mode
-
-        cmd: List[str] = [
-            "claude",
-            "-p",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--disable-slash-commands",
-            "--no-chrome",
-            "--exclude-dynamic-system-prompt-sections",
-        ]
-        if args.autocompact:
-            cmd.extend(["--autocompact", args.autocompact])
-        # Note: intentionally omit --no-session-persistence for `claude -p --output-format stream-json`
-        # because Claude Code 2.1.x hangs indefinitely after emitting `system/init` when it is set.
-        if args.resume:
-            cmd.extend(["--resume", args.resume])
-        if args.model:
-            cmd.extend(["--model", args.model])
-            meta["model_applied"] = args.model
-        if args.effort:
-            cmd.extend(["--effort", args.effort])
-        cmd.extend(["--permission-mode", perm_mode])
-        cmd.extend(["--disallowedTools", disallowed])
-        if args.allowed_tools:
-            cmd.extend(["--allowedTools", args.allowed_tools])
-        cmd.extend(["--add-dir", str(args.run_dir)])
-        for extra in args.extra_add_dir or []:
-            cmd.extend(["--add-dir", extra])
-        cmd.append("--")
-        cmd.append(prompt_text)
-        return cmd, meta
-
-    if preset == "codex":
-        effort = args.effort or "medium"
-        meta["effort"] = effort
-        # Omit -m if catalog models is ["default"] or requested model is "default"/empty.
-        model_val = (args.model or "").strip()
-        catalog_models = catalog.get("models") or []
-        use_model: Optional[str] = None
-        if model_val and model_val != "default" and catalog_models != ["default"]:
-            use_model = model_val
-        meta["model_applied"] = use_model or "default(config.toml)"
-
-        if args.resume:
-            # Strict codex exec resume compatibility: never pass -C, --add-dir, -s, --approve-for-me, -p.
-            # Pass -c sandbox_mode=... so resumed turns never silently drop back to read-only.
-            sandbox = args.sandbox or "workspace-write"
-            meta["sandbox"] = sandbox
-            cmd = [
-                "codex",
-                "exec",
-                "resume",
-                args.resume,
-                "--skip-git-repo-check",
-                "--json",
-                "-c",
-                f"model_reasoning_effort={effort}",
-                "-c",
-                f'sandbox_mode="{sandbox}"',
-            ]
-            if sandbox == "workspace-write":
-                cmd.extend(["-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(args.run_dir)])}"])
-            if not _codex_proxy_already_enabled():
-                cmd.extend(["-c", "features.respect_system_proxy=true"])
-            if use_model:
-                cmd.extend(["-m", use_model])
-            cmd.append("--")
-            cmd.append(prompt_text)
-            return cmd, meta
-
-        sandbox = args.sandbox or "workspace-write"
-        meta["sandbox"] = sandbox
-        cmd = [
-            "codex",
-            "exec",
-            "-C",
-            str(args.workspace),
-            "--add-dir",
-            str(args.run_dir),
-            "--skip-git-repo-check",
-            "--json",
-            "-s",
-            sandbox,
-            "-c",
-            f"model_reasoning_effort={effort}",
-        ]
-        for extra in args.extra_add_dir or []:
-            cmd.extend(["--add-dir", extra])
-        if not _codex_proxy_already_enabled():
-            cmd.extend(["-c", "features.respect_system_proxy=true"])
-
-        profile = (args.profile if args.profile is not None else role_cfg.get("default_profile") or "").strip()
-        if profile:
-            if _codex_profile_exists(profile):
-                cmd.extend(["-p", profile])
-                meta["profile_applied"] = profile
-            else:
-                meta["profile_warning"] = (
-                    f"Codex profile '{profile}' not found under {_codex_home()}/{profile}.config.toml "
-                    f"or config.toml; omitted -p."
-                )
-
-        if use_model:
-            cmd.extend(["-m", use_model])
-        if args.ephemeral:
-            cmd.append("--ephemeral")
-        cmd.append("--")
-        cmd.append(prompt_text)
-        return cmd, meta
-
-    if preset == "gemini":
-        cmd = ["gemini", "-p", prompt_text]
-        if args.model:
-            cmd.extend(["--model", args.model])
-            meta["model_applied"] = args.model
-        if args.permission_mode:
-            cmd.extend(["--approval-mode", args.permission_mode])
-        return cmd, meta
-
-    base_cmd = (role_cfg.get("base_command") or "").strip()
-    if not base_cmd:
-        raise ValueError(f"Unsupported cli_preset '{preset}' and empty base_command.")
-    return base_cmd.split() + [prompt_text], meta
+        if res.returncode != 0:
+            return None
+        paths: Set[str] = set()
+        for ln in res.stdout.splitlines():
+            if len(ln) >= 4:
+                p = ln[3:].strip()
+                if " -> " in p:
+                    p = p.split(" -> ", 1)[1].strip()
+                paths.add(p.strip('"'))
+        return paths
+    except Exception:
+        return None
 
 
-RETRY_SIGNAL_RE = re.compile(
-    r"(?:Reconnecting\s+\d+/\d+|api_retry|overloaded_error|HTTP\s+503|status\s+503|rate_limit_error)",
-    re.I,
-)
+def _load_baseline_dirty(run_dir: Path, workspace: Path) -> Set[str]:
+    meta_p = run_dir / "meta.json"
+    if not meta_p.is_file():
+        return set()
+    try:
+        data = json.loads(meta_p.read_text(encoding="utf-8"))
+        ws = data.get("workspace") or {}
+        bdf = ws.get("baseline_dirty_files")
+        if isinstance(bdf, list):
+            return {str(x) for x in bdf}
+        if isinstance(bdf, dict):
+            res: Set[str] = set()
+            for k, v in bdf.items():
+                if Path(k).expanduser().resolve() == workspace.resolve() and isinstance(v, list):
+                    res.update(str(x) for x in v)
+            return res
+    except Exception:
+        pass
+    return set()
 
 
-def _extract_activity_from_raw(raw_line: str) -> Tuple[List[str], Optional[str]]:
-    """Extract (`[MILESTONE]` list, latest human-readable tool/step action) from a raw JSONL/plain line."""
-    milestones: List[str] = []
-    action: Optional[str] = None
-    line = raw_line.strip()
-    if not line:
-        return milestones, None
-    if line.startswith("{"):
-        try:
-            obj = json.loads(line)
-        except Exception:
-            return milestones, None
-        if not isinstance(obj, dict):
-            return milestones, None
-        mtype = obj.get("type")
-        if mtype == "assistant":
-            for blk in obj.get("message", {}).get("content", []):
-                if not isinstance(blk, dict):
-                    continue
-                btype = blk.get("type")
-                if btype == "text":
-                    for ln in str(blk.get("text", "")).splitlines():
-                        s = ln.strip()
-                        if s.startswith("[MILESTONE]"):
-                            milestones.append(s)
-                elif btype == "tool_use":
-                    tname = str(blk.get("name") or "Tool")
-                    inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
-                    if tname == "Bash":
-                        cmd_1 = str(inp.get("command") or "").strip().splitlines()
-                        snippet = cmd_1[0].strip()[:100] if cmd_1 else ""
-                        action = f"Bash: {snippet}" if snippet else "Bash"
-                    elif "file_path" in inp or "path" in inp:
-                        fp = str(inp.get("file_path") or inp.get("path") or "")
-                        short_fp = "/".join(Path(fp).parts[-2:]) if fp else ""
-                        action = f"{tname}: {short_fp}" if short_fp else tname
-                    else:
-                        action = tname
-        elif mtype in ("item.started", "item.completed"):
-            item = obj.get("item", {})
-            if isinstance(item, dict):
-                itype = item.get("type")
-                if itype == "agent_message" and mtype == "item.completed":
-                    txt = item.get("text") or item.get("message") or ""
-                    if isinstance(txt, str):
-                        for ln in txt.splitlines():
-                            s = ln.strip()
-                            if s.startswith("[MILESTONE]"):
-                                milestones.append(s)
-                elif itype in ("command_execution", "CommandExecution"):
-                    raw_cmd = item.get("command")
-                    if isinstance(raw_cmd, list):
-                        cmd_str = " ".join(str(x) for x in raw_cmd)
-                    else:
-                        cmd_str = str(raw_cmd or "")
-                    first_ln = cmd_str.strip().splitlines()
-                    snippet = first_ln[-1].strip()[:100] if first_ln else ""
-                    action = f"Bash: {snippet}" if snippet else "Bash"
-                elif itype in ("file_change", "FileChange"):
-                    action = "Edit files"
-    elif line.startswith("[MILESTONE]"):
-        milestones.append(line)
-    return milestones, action
+def _matches_any_glob(rel_path: str, globs: List[str]) -> bool:
+    return any(fnmatch.fnmatch(rel_path, pat.strip()) for pat in globs if pat.strip())
+
+
+def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Optional[Path], Optional[str]]:
+    """Create an isolated git worktree under `<run_dir>/_tmp/shards/<tag>` for concurrent same-repo tasks."""
+    shards_root = run_dir / "_tmp" / "shards"
+    shards_root.mkdir(parents=True, exist_ok=True)
+    shard_dir = shards_root / tag
+    if shard_dir.exists():
+        shutil.rmtree(shard_dir, ignore_errors=True)
+    branch_name = f"rd-shard-{_sanitize_tag(tag)}-{int(time.time())}"
+    res = subprocess.run(
+        ["git", "worktree", "add", "-b", branch_name, str(shard_dir), "HEAD"],
+        cwd=str(workspace),
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if res.returncode != 0:
+        return None, (res.stderr or res.stdout or "git worktree add failed").strip()
+    return shard_dir, branch_name
 
 
 def _pid_alive(pid: Optional[int]) -> bool:
@@ -397,7 +289,6 @@ def _write_status_atomic(status_path: Path, data: Dict[str, Any]) -> None:
 
 
 def run_status_report(run_dir: Path) -> int:
-    """Read `<run_dir>/_tmp/*.status.json` and emit an instant live snapshot of all officers."""
     tmp_dir = run_dir / "_tmp"
     officers: List[Dict[str, Any]] = []
     now_epoch = time.time()
@@ -411,13 +302,13 @@ def run_status_report(run_dir: Path) -> int:
                 continue
             pid = st.get("pid")
             alive = _pid_alive(pid) if st.get("state") == "running" else False
-            started_epoch = st.get("started_epoch")
-            last_act_epoch = st.get("last_activity_epoch") or started_epoch
+            started_ep = st.get("started_epoch")
+            last_act_ep = st.get("last_activity_epoch") or started_ep
             if st.get("state") == "running":
-                if isinstance(started_epoch, (int, float)):
-                    st["elapsed_seconds"] = round(max(0.0, now_epoch - started_epoch), 1)
-                if isinstance(last_act_epoch, (int, float)):
-                    st["idle_seconds"] = round(max(0.0, now_epoch - last_act_epoch), 1)
+                if isinstance(started_ep, (int, float)):
+                    st["elapsed_seconds"] = round(max(0.0, now_epoch - started_ep), 1)
+                if isinstance(last_act_ep, (int, float)):
+                    st["idle_seconds"] = round(max(0.0, now_epoch - last_act_ep), 1)
                 st["alive"] = alive
                 if not alive:
                     st["state"] = "exited_unrecorded"
@@ -432,131 +323,10 @@ def run_status_report(run_dir: Path) -> int:
     return 0
 
 
-def _scan_log_summary(
-    log_path: Path,
-) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]]]:
-    """Extract (session_id, thread_id, last_milestone, last_message, usage) from JSONL officer log."""
-    session_id: Optional[str] = None
-    thread_id: Optional[str] = None
-    last_milestone: Optional[str] = None
-    last_assistant_text: Optional[str] = None
-    result_text: Optional[str] = None
-    usage_summary: Optional[Dict[str, Any]] = None
-
-    if not log_path.is_file():
-        return session_id, thread_id, last_milestone, None, None
-
-    with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            if line.startswith("{"):
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                if not session_id and isinstance(obj.get("session_id"), str):
-                    session_id = obj["session_id"]
-                if not thread_id and isinstance(obj.get("thread_id"), str):
-                    thread_id = obj["thread_id"]
-
-                mtype = obj.get("type")
-                if mtype == "assistant":
-                    chunks: List[str] = []
-                    for blk in obj.get("message", {}).get("content", []):
-                        if isinstance(blk, dict) and blk.get("type") == "text":
-                            t = str(blk.get("text", "")).strip()
-                            if t:
-                                chunks.append(t)
-                                for ln in t.splitlines():
-                                    s = ln.strip()
-                                    if s.startswith("[MILESTONE]"):
-                                        last_milestone = s
-                    if chunks:
-                        last_assistant_text = "\n".join(chunks)
-                elif mtype == "result":
-                    rtxt = obj.get("result")
-                    if isinstance(rtxt, str) and rtxt.strip():
-                        result_text = rtxt.strip()
-                    u = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
-                    usage_summary = {
-                        "num_turns": obj.get("num_turns"),
-                        "input_tokens": u.get("input_tokens"),
-                        "cache_read_tokens": u.get("cache_read_input_tokens"),
-                        "output_tokens": u.get("output_tokens"),
-                        "cost_usd": round(float(obj["total_cost_usd"]), 4)
-                        if isinstance(obj.get("total_cost_usd"), (int, float))
-                        else None,
-                    }
-                elif mtype == "item.completed":
-                    item = obj.get("item", {})
-                    if isinstance(item, dict) and item.get("type") == "agent_message":
-                        txt = item.get("text") or item.get("message") or ""
-                        if isinstance(txt, str) and txt.strip():
-                            last_assistant_text = txt.strip()
-                            for ln in txt.splitlines():
-                                s = ln.strip()
-                                if s.startswith("[MILESTONE]"):
-                                    last_milestone = s
-                elif mtype == "turn.completed" and isinstance(obj.get("usage"), dict):
-                    cu = obj["usage"]
-                    usage_summary = {
-                        "input_tokens": cu.get("input_tokens"),
-                        "cache_read_tokens": cu.get("cached_input_tokens"),
-                        "output_tokens": cu.get("output_tokens"),
-                    }
-            elif line.startswith("[MILESTONE]"):
-                last_milestone = line
-
-    final_msg = result_text or last_assistant_text
-    return session_id, thread_id, last_milestone, final_msg, usage_summary
-
-
-def _count_prior_resume_turns(history_path: Path, resume_id: Optional[str]) -> int:
-    """Count prior completed turns in `dispatch-history.jsonl` across reused or chained session/thread IDs."""
-    target = _audit_id(resume_id)
-    if not target or not history_path.is_file():
-        return 0
-    finished_rows: List[Dict[str, Any]] = []
-    try:
-        with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
-            for raw in fh:
-                s = raw.strip()
-                if not s.startswith("{"):
-                    continue
-                ev = json.loads(s)
-                if isinstance(ev, dict) and ev.get("event") == "finished":
-                    finished_rows.append(ev)
-    except Exception:
-        return 0
-
-    chain_ids = {target}
-    changed = True
-    while changed:
-        changed = False
-        for ev in finished_rows:
-            row_ids = {
-                ev.get("session_id"),
-                ev.get("thread_id"),
-                ev.get("resume"),
-            } - {None, ""}
-            if row_ids & chain_ids and not row_ids.issubset(chain_ids):
-                chain_ids |= row_ids
-                changed = True
-
-    return sum(
-        1
-        for ev in finished_rows
-        if ({ev.get("session_id"), ev.get("thread_id"), ev.get("resume")} - {None, ""}) & chain_ids
-    )
-
-
-def _wait_with_result_grace(
+def _wait_with_adapter(
     proc: subprocess.Popen,
     log_path: Path,
+    adapter: Any,
     preset: str,
     grace_seconds: float = 15.0,
     role: Optional[str] = None,
@@ -564,15 +334,16 @@ def _wait_with_result_grace(
     scope: Optional[str] = None,
     status_path: Optional[Path] = None,
     started_epoch: Optional[float] = None,
-    stream_events: bool = False,
+    stream_events: bool = True,
 ) -> Tuple[int, bool, int, Optional[str]]:
-    """Wait for `proc`, track live tool/milestone activity to `.status.json`, and reap hung Claude groups."""
     offset = 0
     result_seen_at: Optional[float] = None
     result_is_error = False
     last_retry_emit: Optional[float] = None
     step_count = 0
     retry_count = 0
+    repeat_cmd_streak = 0
+    last_cmd_key: Optional[str] = None
     last_action: Optional[str] = "initializing"
     last_milestone: Optional[str] = None
     t_start_epoch = started_epoch or time.time()
@@ -598,6 +369,7 @@ def _wait_with_result_grace(
             "idle_seconds": round(max(0.0, now_ep - last_activity_epoch), 1),
             "step_count": step_count,
             "retry_count": retry_count,
+            "repeat_cmd_streak": repeat_cmd_streak,
             "last_action": last_action,
             "last_milestone": last_milestone,
         }
@@ -609,13 +381,13 @@ def _wait_with_result_grace(
 
     def _drain_lines() -> None:
         nonlocal offset, result_seen_at, result_is_error, last_retry_emit
-        nonlocal step_count, retry_count, last_action, last_milestone, last_activity_epoch
+        nonlocal step_count, retry_count, repeat_cmd_streak, last_cmd_key
+        nonlocal last_action, last_milestone, last_activity_epoch
         if not log_path.is_file():
             return
         dirty = False
         try:
-            size = log_path.stat().st_size
-            if size <= offset:
+            if log_path.stat().st_size <= offset:
                 return
             with log_path.open("rb") as fh:
                 fh.seek(offset)
@@ -630,11 +402,17 @@ def _wait_with_result_grace(
                     offset = fh.tell()
                     raw = raw_bytes.decode("utf-8", errors="replace")
                     last_activity_epoch = time.time()
-                    ms_list, act = _extract_activity_from_raw(raw)
+                    ms_list, act, cmd_key = adapter.extract_activity(raw)
                     if act:
                         step_count += 1
                         last_action = act
                         dirty = True
+                    if cmd_key:
+                        if cmd_key == last_cmd_key:
+                            repeat_cmd_streak += 1
+                        else:
+                            last_cmd_key = cmd_key
+                            repeat_cmd_streak = 1
                     if ms_list:
                         last_milestone = ms_list[-1]
                         dirty = True
@@ -649,15 +427,10 @@ def _wait_with_result_grace(
                             last_retry_emit = now
                             _emit({"event": "retry_warning", "role": role, "tag": tag, "detail": raw.strip()[:240]})
                     if preset == "claude" and result_seen_at is None:
-                        s = raw.strip()
-                        if s.startswith("{"):
-                            try:
-                                obj = json.loads(s)
-                                if isinstance(obj, dict) and obj.get("type") == "result":
-                                    result_seen_at = time.monotonic()
-                                    result_is_error = bool(obj.get("is_error"))
-                            except Exception:
-                                pass
+                        term = adapter.detect_result_seen(raw)
+                        if term is not None:
+                            result_seen_at = time.monotonic()
+                            result_is_error = term
         except OSError:
             pass
         if dirty:
@@ -675,8 +448,7 @@ def _wait_with_result_grace(
 
         if preset == "claude" and result_seen_at is not None and (time.monotonic() - result_seen_at) >= grace_seconds:
             try:
-                pgid = os.getpgid(proc.pid)
-                os.killpg(pgid, signal.SIGTERM)
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except OSError:
                 try:
                     proc.terminate()
@@ -686,8 +458,7 @@ def _wait_with_result_grace(
                 proc.wait(timeout=3.0)
             except subprocess.TimeoutExpired:
                 try:
-                    pgid = os.getpgid(proc.pid)
-                    os.killpg(pgid, signal.SIGKILL)
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
                 except OSError:
                     try:
                         proc.kill()
@@ -705,191 +476,167 @@ def _wait_with_result_grace(
         time.sleep(0.5)
 
 
-def _emit(payload: Dict[str, Any]) -> None:
-    os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-
-
-def _proxy_detected() -> bool:
-    for k in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
-        if os.environ.get(k, "").strip():
-            return True
-    return False
-
-
-def _detect_online_devices() -> Dict[str, List[str]]:
-    """Best-effort probe for connected physical devices (Android/HarmonyOS/iOS)."""
-    devices: Dict[str, List[str]] = {"android": [], "harmony": [], "ios": []}
-
-    if shutil.which("adb"):
-        try:
-            res = subprocess.run(["adb", "devices"], text=True, capture_output=True, timeout=4)
-            for ln in res.stdout.splitlines()[1:]:
-                parts = ln.strip().split()
-                if len(parts) >= 2 and parts[1] == "device":
-                    devices["android"].append(parts[0])
-        except Exception:
-            pass
-
-    if shutil.which("hdc"):
-        try:
-            res = subprocess.run(["hdc", "list", "targets"], text=True, capture_output=True, timeout=4)
-            for ln in res.stdout.splitlines():
-                s = ln.strip()
-                if s and "[Empty]" not in s and "Empty" != s:
-                    devices["harmony"].append(s)
-        except Exception:
-            pass
-
-    if shutil.which("xcrun"):
-        try:
-            res = subprocess.run(
-                ["xcrun", "devicectl", "list", "devices", "--hide-default-columns", "--columns", "Name", "State"],
-                text=True, capture_output=True, timeout=5,
-            )
-            for ln in res.stdout.splitlines():
-                low = ln.lower()
-                if "unavailable" not in low and ("connected" in low or "available" in low):
-                    devices["ios"].append(ln.strip())
-        except Exception:
-            pass
-
-    return devices
-
-
-def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
-    """Read optional `readonly_deps` for the matching repo from `<run_dir>/meta.json`."""
-    meta_p = run_dir / "meta.json"
-    if not meta_p.is_file():
-        return []
+def _count_prior_resume_turns(history_path: Path, resume_id: Optional[str]) -> int:
+    target = _audit_id(resume_id)
+    if not target or not history_path.is_file():
+        return 0
+    finished_rows: List[Dict[str, Any]] = []
     try:
-        data = json.loads(meta_p.read_text(encoding="utf-8"))
+        with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for raw in fh:
+                s = raw.strip()
+                if s.startswith("{"):
+                    ev = json.loads(s)
+                    if isinstance(ev, dict) and ev.get("event") == "finished":
+                        finished_rows.append(ev)
     except Exception:
-        return []
-    ws_obj = data.get("workspace") or {}
-    root_path = Path(ws_obj.get("root_path") or workspace.parent).expanduser()
-    repos = ws_obj.get("repos") or []
-    deps: List[str] = []
-    ws_resolved = workspace.resolve()
-    for repo in repos:
-        if not isinstance(repo, dict):
-            continue
-        candidates = [repo.get("isolated_path"), repo.get("original_path")]
-        matched = False
-        for c in candidates:
-            if c and Path(c).expanduser().resolve() == ws_resolved:
-                matched = True
-                break
-        if not matched:
-            continue
-        for dep in repo.get("readonly_deps") or []:
-            if not isinstance(dep, str) or not dep.strip():
-                continue
-            dp = Path(dep).expanduser()
-            if not dp.is_absolute():
-                dp = (root_path / dp).resolve()
-            if dp.is_dir():
-                deps.append(str(dp))
-    return deps
+        return 0
+
+    chain_ids = {target}
+    changed = True
+    while changed:
+        changed = False
+        for ev in finished_rows:
+            row_ids = {ev.get("session_id"), ev.get("thread_id"), ev.get("resume")} - {None, ""}
+            if row_ids & chain_ids and not row_ids.issubset(chain_ids):
+                chain_ids |= row_ids
+                changed = True
+
+    return sum(
+        1
+        for ev in finished_rows
+        if ({ev.get("session_id"), ev.get("thread_id"), ev.get("resume")} - {None, ""}) & chain_ids
+    )
 
 
 def run_env_check(config_path: Path, extra_tools_args: List[str], check_devices: bool = False) -> int:
-    """Check local availability of configured CLI officer executables, baseline tools, and extra tools."""
-    candidates: List[str] = ["git", "rg"]
+    tools_res = probe_baseline_tools(extra_tools_args)
+    providers_checked: Dict[str, Any] = {}
     if config_path.is_file():
         try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-            for rcfg in (data.get("roles") or {}).values():
+            roles = _load_roles_data(config_path)["roles"]
+            for role_id, rcfg in roles.items():
                 if not isinstance(rcfg, dict) or rcfg.get("binding_type") != "cli_tool":
                     continue
-                preset = (rcfg.get("cli_preset") or "").strip().lower()
-                if preset in {"claude", "codex", "gemini"}:
-                    candidates.append(preset)
-                else:
-                    base_cmd = (rcfg.get("base_command") or "").strip()
-                    if base_cmd:
-                        candidates.append(base_cmd.split()[0])
+                prov = _resolve_provider(rcfg)
+                if prov and prov not in providers_checked:
+                    try:
+                        providers_checked[prov] = get_adapter(prov).probe().to_dict()
+                    except Exception as exc:
+                        providers_checked[prov] = {"provider": prov, "installed": False, "error": str(exc)}
         except Exception:
             pass
 
-    for item in extra_tools_args or []:
-        for raw in item.split(","):
-            tool = raw.strip()
-            if tool:
-                candidates.append(tool)
-
-    seen = set()
-    uniq_tools: List[str] = []
-    for t in candidates:
-        if t not in seen:
-            seen.add(t)
-            uniq_tools.append(t)
-
-    installed: Dict[str, str] = {}
-    missing: List[str] = []
-    for t in uniq_tools:
-        found = shutil.which(t)
-        if found:
-            installed[t] = found
-        else:
-            missing.append(t)
-
     payload: Dict[str, Any] = {
         "event": "env_check",
-        "installed": installed,
-        "missing": missing,
-        "proxy_detected": _proxy_detected(),
+        "installed": tools_res["installed"],
+        "missing": tools_res["missing"],
+        "providers": providers_checked,
     }
     if check_devices:
-        payload["devices"] = _detect_online_devices()
+        payload["devices"] = detect_online_devices()
     _emit(payload)
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Launch a configured CLI officer with legal flags, _tmp logging, and JSON lifecycle events."
+def build_command_for_role(
+    args: argparse.Namespace,
+    role_cfg: Dict[str, Any],
+    prompt_text: str,
+) -> Tuple[List[str], Dict[str, Any], Any]:
+    if role_cfg.get("binding_type") != "cli_tool":
+        raise ValueError(
+            f"Role '{args.role}' has binding_type='{role_cfg.get('binding_type')}', expected 'cli_tool'. "
+            "For custom_agent/prompt_role, use host native subagents (references/session-runtime.md)."
+        )
+    provider = _resolve_provider(role_cfg)
+    adapter = get_adapter(provider)
+    eff_model, eff_effort, routing_source = _resolve_model_and_effort(
+        role_cfg, args.tier, args.model, args.effort
     )
-    parser.add_argument("--check-env", action="store_true", help="Check configured CLI officers, git, rg, and --extra-tools availability.")
-    parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices (usable alone or with --check-env).")
+    readonly = bool(args.readonly or role_cfg.get("readonly", False))
+    cmd, meta = adapter.build_command(
+        prompt_text=prompt_text,
+        workspace=str(args.workspace),
+        run_dir=str(args.run_dir),
+        role_cfg=role_cfg,
+        model=eff_model,
+        effort=eff_effort,
+        sandbox=args.sandbox,
+        permission_mode=args.permission_mode,
+        allowed_tools=args.allowed_tools,
+        disallowed_tools=args.disallowed_tools,
+        autocompact=args.autocompact,
+        profile=args.profile,
+        resume_id=args.resume,
+        ephemeral=args.ephemeral,
+        readonly=readonly,
+        extra_add_dirs=args.extra_add_dir,
+        max_budget_usd=args.max_budget_usd,
+    )
+    meta["routing_source"] = routing_source
+    meta["tier"] = args.tier
+    return cmd, meta, adapter
+
+
+def main(argv: List[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Unified v1.0.0 CLI officer launcher for requirement-delivery."
+    )
+    parser.add_argument("--check-env", action="store_true", help="Check configured CLI providers, git, rg, and --extra-tools.")
+    parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices.")
     parser.add_argument("--status", action="store_true", help="Print live step/action/idle snapshot for all officers in --run-dir.")
-    parser.add_argument("--extra-tools", nargs="+", default=[], help="Extra platform CLI tools to probe under --check-env (comma- or space-separated).")
-    parser.add_argument("--role", choices=["requirement_officer", "tech_officer", "qa_officer"])
-    parser.add_argument("--tag", help="Short label unique among concurrent launches in this run, used for log and PID filenames.")
-    parser.add_argument("--scope", type=_record_label, help="Stable name for the repo or platform used across a session.")
-    parser.add_argument("--reason-code", type=_record_label, help="Optional short retry reason or defect ID for the dispatch history.")
+    parser.add_argument("--extra-tools", nargs="+", default=[], help="Extra platform CLI tools to probe under --check-env.")
+    parser.add_argument("--role", default=None, help="Role ID registered in config/roles.json (e.g. tech_officer, design_officer, review_officer, qa_officer).")
+    parser.add_argument("--tag", help="Short label unique among concurrent launches in this run.")
+    parser.add_argument("--scope", type=_record_label, help="Stable repo or platform scope across a session.")
+    parser.add_argument("--task-id", type=_record_label, help="Optional Task ID from task-graph.json.")
+    parser.add_argument("--tier", default=None, help="Routing tier key in default_routing (e.g. simple|standard|complex_plan|complex_impl|rework_polish).")
+    parser.add_argument("--reason-code", type=_record_label, help="Optional retry reason or defect ID for dispatch-history.jsonl.")
+    parser.add_argument("--escalation-reason", default=None, help="Reason when overriding baseline model/effort up or down.")
     parser.add_argument("--workspace", help="Target workspace or repo directory.")
     parser.add_argument("--run-dir", help="Conversation Artifacts run directory.")
     parser.add_argument("--prompt-file", help="Path to UTF-8 prompt file.")
-    parser.add_argument("--config", default=None, help="Optional roles.json path (defaults to <skill_root>/config/roles.json).")
-    parser.add_argument("--model", default=None, help="Selected model or alias.")
-    parser.add_argument("--effort", default="medium", help="Reasoning effort (low|medium|high|xhigh|max).")
-    parser.add_argument("--permission-mode", default=None, help="Claude --permission-mode (defaults to bypassPermissions paired with hard git --disallowedTools).")
-    parser.add_argument("--allowed-tools", default=None, help="Optional extra Claude --allowedTools string.")
-    parser.add_argument("--disallowed-tools", default=None, help="Additional Claude --disallowedTools entries appended to built-in git write guards.")
-    parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold ('auto', token count >=100000, or '' to disable).")
-    parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence (Stage 1 consults).")
-    parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for a new or resumed session. Always pass approved danger-full-access explicitly.")
-    parser.add_argument("--profile", default=None, help="Override Codex -p profile (pass '' to disable).")
-    parser.add_argument("--resume", default=None, help="Existing Claude session_id or Codex thread_id to resume.")
-    parser.add_argument("--extra-add-dir", action="append", default=[], help="Additional --add-dir paths for Claude/Codex.")
-    parser.add_argument("--dry-run", action="store_true", help="Print resolved argv/cwd/paths without spawning subprocess.")
-    args = parser.parse_args()
+    parser.add_argument("--config", default=None, help="Optional roles.json path.")
+    parser.add_argument("--model", default=None, help="Explicit model override (overrides default_routing).")
+    parser.add_argument("--effort", default=None, help="Explicit reasoning effort override (low|medium|high|xhigh|max|ultra).")
+    parser.add_argument("--permission-mode", default=None, help="Claude/AGY permission mode.")
+    parser.add_argument("--allowed-tools", default=None, help="Optional extra Claude --allowedTools.")
+    parser.add_argument("--disallowed-tools", default=None, help="Extra disallowed tools appended to defaults.")
+    parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold.")
+    parser.add_argument("--max-budget-usd", type=float, default=None, help="Optional Claude --max-budget-usd cap.")
+    parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence where supported.")
+    parser.add_argument("--readonly", action="store_true", help="Enforce strict read-only mode (auto-enabled when role_cfg.readonly is true).")
+    parser.add_argument("--allowed-paths", action="append", default=[], help="Comma-separated or repeatable glob patterns for write fence audit.")
+    parser.add_argument("--isolate-shard", action="store_true", help="Create an isolated git worktree under <run_dir>/_tmp/shards/<tag>.")
+    parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for new or resumed session.")
+    parser.add_argument("--profile", default=None, help="Override Codex -p profile.")
+    parser.add_argument("--resume", default=None, help="Existing Claude/AGY session/conversation ID or Codex thread_id.")
+    parser.add_argument("--extra-add-dir", action="append", default=[], help="Additional --add-dir paths.")
+    parser.add_argument("--dry-run", action="store_true", help="Print resolved argv/meta without spawning subprocess.")
+    args = parser.parse_args(argv)
 
     config_path = Path(args.config).expanduser().resolve() if args.config else DEFAULT_SKILL_ROOT / "config" / "roles.json"
 
     if args.check_env:
         return run_env_check(config_path, args.extra_tools, check_devices=args.check_devices)
     if args.check_devices:
-        _emit({"event": "device_check", "devices": _detect_online_devices()})
+        _emit({"event": "device_check", "devices": detect_online_devices()})
         return 0
     if args.status:
         if not args.run_dir:
             parser.error("--run-dir is required with --status")
         return run_status_report(Path(args.run_dir).expanduser().resolve())
 
-    for req_flag, req_val in (("--role", args.role), ("--tag", args.tag), ("--workspace", args.workspace), ("--run-dir", args.run_dir), ("--prompt-file", args.prompt_file)):
+    for req_flag, req_val in (
+        ("--role", args.role),
+        ("--tag", args.tag),
+        ("--workspace", args.workspace),
+        ("--run-dir", args.run_dir),
+        ("--prompt-file", args.prompt_file),
+    ):
         if not req_val:
-            parser.error(f"{req_flag} is required unless --check-env/--check-devices is set")
+            parser.error(f"{req_flag} is required unless --check-env/--check-devices/--status is set")
 
     workspace = Path(args.workspace).expanduser().resolve()
     run_dir = Path(args.run_dir).expanduser().resolve()
@@ -902,14 +649,17 @@ def main() -> int:
         _emit({"event": "error", "message": f"Prompt file does not exist: {prompt_file}"})
         return 2
 
-    args.workspace = str(workspace)
-    args.run_dir = str(run_dir)
-    # Merge explicit --extra-add-dir with repo readonly_deps and configured device_qa_skill dir
+    try:
+        role_cfg = _load_role_config(config_path, args.role)
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        _emit({"event": "error", "message": str(exc)})
+        return 2
+
+    readonly_deps = _resolve_readonly_deps(run_dir, workspace)
     merged_extra: List[str] = list(args.extra_add_dir or [])
-    for dep_dir in _resolve_readonly_deps(run_dir, workspace):
+    for dep_dir in readonly_deps:
         if dep_dir not in merged_extra:
             merged_extra.append(dep_dir)
-    role_cfg = _load_role_config(config_path, args.role)
     raw_device_skill = (role_cfg.get("device_qa_skill") or "").strip()
     if raw_device_skill:
         dskill_path = Path(raw_device_skill).expanduser().resolve()
@@ -917,44 +667,73 @@ def main() -> int:
         if Path(dskill_dir).is_dir() and dskill_dir not in merged_extra:
             merged_extra.append(dskill_dir)
     args.extra_add_dir = merged_extra
+
+    tag = _sanitize_tag(args.tag)
+    shard_branch: Optional[str] = None
+    effective_workspace = workspace
+    if args.isolate_shard and not args.dry_run:
+        shard_dir, shard_info = _create_shard_worktree(workspace, run_dir, tag)
+        if shard_dir is None:
+            _emit({"event": "error", "message": f"Failed to isolate shard worktree: {shard_info}"})
+            return 2
+        effective_workspace = shard_dir
+        shard_branch = shard_info
+
+    args.workspace = str(effective_workspace)
+    args.run_dir = str(run_dir)
     prompt_text = prompt_file.read_text(encoding="utf-8")
     history_path = run_dir / "dispatch-history.jsonl"
-    if args.resume and (role_cfg.get("cli_preset") or "").strip().lower() == "codex":
+
+    provider = _resolve_provider(role_cfg)
+    if args.resume and provider == "codex":
         try:
             _resolve_resume_sandbox(args, history_path)
         except ValueError as exc:
             _emit({"event": "error", "message": str(exc)})
             return 2
-    argv, meta = build_command(args, role_cfg, prompt_text)
+
+    try:
+        argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
+    except ValueError as exc:
+        _emit({"event": "error", "message": str(exc)})
+        return 2
 
     tmp_dir = run_dir / "_tmp"
-    tag = _sanitize_tag(args.tag)
     log_path = tmp_dir / f"{tag}.jsonl"
     pid_path = tmp_dir / f"{tag}.pid"
     status_path = tmp_dir / f"{tag}.status.json"
 
     if args.dry_run:
-        redacted_argv = argv[:-1] + [f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"]
+        redacted = argv_cmd[:-1] + [f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"]
         _emit({
             "event": "dry_run",
             "role": args.role,
             "tag": tag,
-            "cwd": str(workspace),
+            "task_id": args.task_id,
+            "cwd": str(effective_workspace),
             "log_path": str(log_path),
             "pid_file": str(pid_path),
-            "argv": redacted_argv,
+            "argv": redacted,
+            "readonly_deps": readonly_deps,
             **meta,
         })
         return 0
 
-    if not shutil.which(argv[0]):
+    if not shutil.which(argv_cmd[0]):
         _emit({
             "event": "missing_tool",
-            "tool": argv[0],
+            "tool": argv_cmd[0],
             "role": args.role,
-            "message": f"Required CLI executable '{argv[0]}' was not found on PATH. Ask the user whether to install it now.",
+            "message": f"Required CLI executable '{argv_cmd[0]}' was not found on PATH.",
         })
         return 127
+
+    # Pre-dispatch dirty snapshots (main workspace + readonly_deps)
+    pre_ws_dirty = _git_dirty_paths(effective_workspace)
+    baseline_dirty = _load_baseline_dirty(run_dir, workspace)
+    pre_deps_dirty: Dict[str, Optional[Set[str]]] = {
+        dep: _git_dirty_paths(Path(dep)) for dep in readonly_deps
+    }
 
     tmp_dir.mkdir(parents=True, exist_ok=True)
     dispatch = {
@@ -962,24 +741,34 @@ def main() -> int:
         "role": args.role,
         "tag": tag,
         "scope": args.scope,
+        "task_id": args.task_id,
+        "tier": args.tier,
         "reason_code": args.reason_code,
+        "escalation_reason": args.escalation_reason,
         "preset": meta["preset"],
+        "model_applied": meta.get("model_applied"),
+        "effort": meta.get("effort"),
+        "routing_source": meta.get("routing_source"),
         "resume": _audit_id(args.resume),
-        "profile_applied": _audit_id(meta["profile_applied"]),
-        "sandbox": meta["sandbox"],
+        "profile_applied": _audit_id(meta.get("profile_applied")),
+        "sandbox": meta.get("sandbox"),
+        "readonly": bool(meta.get("readonly")),
+        "shard_branch": shard_branch,
     }
+
     t0 = time.monotonic()
     t0_epoch = time.time()
     launch_error = None
     reaped_after_result = False
     step_count = 0
     last_action: Optional[str] = None
+
     with log_path.open("wb") as log_fh:
         _append_history(history_path, "started", dispatch)
         try:
             proc = subprocess.Popen(
-                argv,
-                cwd=str(workspace),
+                argv_cmd,
+                cwd=str(effective_workspace),
                 stdin=subprocess.DEVNULL,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
@@ -995,17 +784,20 @@ def main() -> int:
                 "event": "started",
                 "role": args.role,
                 "tag": tag,
+                "task_id": args.task_id,
                 "pid": proc.pid,
-                "cwd": str(workspace),
+                "cwd": str(effective_workspace),
+                "shard_branch": shard_branch,
                 "log_path": str(log_path),
                 "pid_file": str(pid_path),
                 "status_file": str(status_path),
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
             })
-            rc, reaped_after_result, step_count, last_action = _wait_with_result_grace(
+            rc, reaped_after_result, step_count, last_action = _wait_with_adapter(
                 proc,
                 log_path,
+                adapter,
                 meta["preset"],
                 role=args.role,
                 tag=tag,
@@ -1015,9 +807,37 @@ def main() -> int:
                 stream_events=True,
             )
 
+    # Post-dispatch safety audits: readonly_deps + allowed_paths + readonly role
+    violations: List[Dict[str, Any]] = []
+    post_ws_dirty = _git_dirty_paths(effective_workspace)
+    new_ws_dirty: List[str] = []
+    if post_ws_dirty is not None and pre_ws_dirty is not None:
+        new_ws_dirty = sorted(post_ws_dirty - pre_ws_dirty - baseline_dirty)
+        if meta.get("readonly") and new_ws_dirty:
+            violations.append({"type": "readonly_role_mutated", "repo": str(effective_workspace), "files": new_ws_dirty})
+        allowed_globs: List[str] = []
+        for raw_pat in args.allowed_paths or []:
+            allowed_globs.extend(x.strip() for x in raw_pat.split(",") if x.strip())
+        if allowed_globs and new_ws_dirty:
+            oob = [f for f in new_ws_dirty if not _matches_any_glob(f, allowed_globs)]
+            if oob:
+                violations.append({"type": "out_of_scope_write", "allowed_paths": allowed_globs, "files": oob})
+
+    for dep, pre_set in pre_deps_dirty.items():
+        if pre_set is None:
+            continue
+        post_set = _git_dirty_paths(Path(dep))
+        if post_set is not None:
+            mutated = sorted(post_set - pre_set)
+            if mutated:
+                violations.append({"type": "readonly_dep_mutated", "repo": dep, "files": mutated})
+
     prior_turns = _count_prior_resume_turns(history_path, args.resume)
     turn_index = prior_turns + 1
-    session_id, thread_id, last_milestone, last_message, usage_summary = _scan_log_summary(log_path)
+    session_or_thread, last_milestone, last_message, usage_summary = adapter.summarize_log(log_path)
+    session_id = session_or_thread if provider in {"claude", "agy"} else None
+    thread_id = session_or_thread if provider == "codex" else None
+
     last_msg_path: Optional[Path] = None
     if last_message:
         last_msg_path = tmp_dir / f"{tag}.last.md"
@@ -1027,9 +847,9 @@ def main() -> int:
             last_msg_path = None
 
     elapsed = round(time.monotonic() - t0, 2)
-    recommend_fresh = bool(args.resume and turn_index >= 4) or bool(
-        usage_summary and (usage_summary.get("cache_read_tokens") or 0) >= 4_000_000
-    )
+    cache_read = (usage_summary or {}).get("cache_read_tokens") or 0
+    recommend_fresh = bool(args.resume and turn_index >= 4) or bool(cache_read >= 4_000_000)
+
     _append_history(history_path, "finished", {
         **dispatch,
         "exit_code": rc,
@@ -1039,14 +859,18 @@ def main() -> int:
         "reaped_after_result": reaped_after_result,
         "turn_index": turn_index,
         "usage": usage_summary,
+        "violations": violations or None,
     })
+
     if launch_error is not None:
         _emit({"event": "error", "message": launch_error})
         return rc
+
     _emit({
         "event": "finished",
         "role": args.role,
         "tag": tag,
+        "task_id": args.task_id,
         "exit_code": rc,
         "elapsed_seconds": elapsed,
         "session_id": session_id,
@@ -1060,6 +884,10 @@ def main() -> int:
         "turn_index": turn_index,
         "recommend_fresh_session": recommend_fresh,
         "reaped_after_result": reaped_after_result,
+        "new_dirty_files": new_ws_dirty,
+        "violations": violations,
+        "shard_workspace": str(effective_workspace) if shard_branch else None,
+        "shard_branch": shard_branch,
         "log_path": str(log_path),
         "dispatch_id": dispatch["dispatch_id"],
     })

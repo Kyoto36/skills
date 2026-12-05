@@ -1,107 +1,46 @@
-# 三司会审 (`requirement-delivery`)
+# 三司会审 (`requirement-delivery` v1.0.0)
 
-三角色协同研发交付 Skill（**筹谋司 × 工造司 × 督察司**）：支持任意需求来源（文字、文档、飞书、Figma 等）、工作区安全管控与按需隔离、筹谋司按难度动态调配模型与 CLI 参数、官方真机/自动化双验收，以及终验确认后提交并清理隔离区。
+多角色、双模运行时（外部 CLI 与宿主原生子会话全打通）工程级研发交付 Skill：**核心 5+1 司**协同（**枢密司总控 × 筹谋司 × 绘卷司 × 工造司 × 御史司 × 督察司**），支持零 Token 环境自省探测、精确模型全名透明选型与实战动态升降档、自主出高保真交互设计稿、任务级 DAG 与路径围栏、硬只读前置 Diff 审校、官方三端真机验收及终验提交三层清理。
 
-> **触发方式**：仅支持显式手动触发（不会在日常编码、提需求或看文档时自动激活）；需要走该流程时，直接在对话中说 **「三司会审，帮我做 xxx」**（或「三官会审」/`requirement-delivery`）即可启动。
+> **触发方式**：仅支持显式手动触发（不会在日常编码或提需求时自动激活）；在对话中说 **「三司会审，帮我做 xxx」**（或「三官会审」/`requirement-delivery`）即可启动。
 
-## 流程总览
+## 核心 5+1 司与按需裁剪
 
-```mermaid
-flowchart TD
-    S0["Stage 0: 预检、输入获取与单仓/多仓扫描"] --> DIRTY{"有脏改动或用户要求隔离?"}
-    DIRTY -->|是| ISO["上报用户决定并确认隔离区纳入哪些仓库"]
-    DIRTY -->|否| S1["Stage 1: 筹谋司分析源码与业务"]
-    ISO --> S1
-    S1 -->|按需并发或串行| TECH_Q["咨询 工造司 (含提前识别风险)"]
-    S1 -->|按需并发或串行| QA_Q["咨询 督察司 (边界与可测性)"]
-    S1 -.->|仅业务不清时| GRILL["/grill-me 追问用户"]
-    TECH_Q --> S1
-    QA_Q --> S1
-    GRILL -.-> S1
-    S1 --> PARAM["筹谋司评定难度并选择工造司/督察司模型与参数"]
-    PARAM --> S2{"Stage 2 (Gate 1): 用户审查需求方案"}
-    S2 -->|不满意返工| S1
-    S2 -->|审查通过| S3A["Stage 3A: 工造司出技术文档并直接实现 (不commit)"]
-    S2 -->|审查通过| S3B["Stage 3B: 督察司编写官方真机/自动化用例"]
-    S3A -.->|执行期发现新风险| RISK["工造司 -> 筹谋司 -> 上报用户决策"]
-    RISK -.->|用户确认后| S3A
-    S3A --> S4["Stage 4: 工造司完成开发与自测"]
-    S4 --> S5{"Stage 5 (Gate 2): 督察司官方真机/自动化验收"}
-    S3B --> S5
-    S5 -->|未通过: 返工修复| S4
-    S5 -->|陷入僵局/缺设备| ESC["升级用户裁决"]
-    S5 -->|通过| S6{"Stage 6 (Gate 3): 筹谋司功能与视觉验收"}
-    S6 -->|未通过: 返工修复| S4
-    S6 -->|陷入僵局/阻断| ESC
-    S6 -->|通过| S7{"Stage 7 (Gate 4): 用户终验确认"}
-    S7 -->|确认无误| COMMIT["执行 git commit 并清理新建隔离区"]
-```
+| 官署 | Role ID | 职责定位 | 裁剪与激活 |
+| :--- | :--- | :--- | :--- |
+| **【枢密司】** | `orchestrator` | 主控兼任：工作区多仓隔离、环境/真机探测、`task-graph.json` 调度、路径围栏与终态提交清理 | 全局常驻 |
+| **【筹谋司】** | `requirement_officer` | 业务分析、`/grill-me`、外挂 `doc_output_skill`（基于 Demo 的 5 禁 4 必人话文档）、Stage 6 业务验收 | 除纯重构/纯审计外必选 |
+| **【绘卷司】** | `design_officer` | 自主设计四步闭环：视觉基线提取 → `design-preview/`（屏内纯净 + 6 态 + 多语言）+ `02b-design-tokens.json` → Stage 6 Design QA | 无现成 Figma 的 UI/交互改动或 `ui_design_only` 激活（安装时自选引擎） |
+| **【工造司】** | `tech_officer` | 技术设计、跨端接口契约锁（`02d`）、按 `allowed_paths` 编码、日志落盘采样与自测（CLI 默认 `--bare` 省 87.8% 冷启动） | 涉及代码改动必选（支持分仓并行 Worktree） |
+| **【御史司】** | `review_officer` | 真机 QA 前置**硬只读**审查 `git diff`（契约/Tokens/旧单测/并发安全/越界写入），拦阻低级缺陷 | `standard`/`complex`、重构或高风险必选 |
+| **【督察司】** | `qa_officer` | 前置高风险断言、**Diff 优先**官方三端真机/自动化验收（无缝外挂 `mobile-device-qa`）、缺陷归因与语义熔断 | 涉及代码改动必选 |
 
-## 目录结构
+> **防臃肿原则**：`bugfix` 与 `feature_lite` 自动折叠为「枢密 + 工造 + 督察」（或筹谋+工造+督察）快车道，绝不为小改动拉起全套官署。
 
-```text
-requirement-delivery/
-├── SKILL.md                          # 主编排精简路由入口（SSOT 索引 + 会话锁定 + 最小上下文铁律）
-├── README.md                         # 说明文档与架构总览
-├── config/
-│   └── roles.example.json            # 三角色绑定与工作流策略模板 (schema 0.3.0)
-├── roles/
-│   ├── requirement-officer.md        # 筹谋司契约（Stage 1/6 外挂文档、基于 Demo 人话定稿、双层工程保真）
-│   ├── tech-officer.md               # 工造司契约（独立 1 页 CLI 卡片：工作区红线、直接执行、禁自动 commit）
-│   └── qa-officer.md                 # 督察司契约（独立 1 页 CLI 卡片：官方真机/自动化测试、目标驱动熔断）
-├── references/
-│   ├── scenario-profiles.md          # 5 大场景路由、paused 挂起态与分 Phase 交付
-│   ├── role-dispatch.md              # 三种绑定、按难度动态调参、CLI 会话复用、最小 Handoff 与监控 (SSOT)
-│   ├── verification-matrix.md        # 各端官方真机与自动化验收矩阵
-│   ├── workflow-state-machine.md     # 7 阶段状态机、工作区多仓隔离、风险上报与三层清理 (SSOT)
-│   └── artifact-layout.md            # Conversation Artifacts 目录、生命周期与 meta.json Schema
-├── resources/
-│   └── templates/                    # 精简高信噪比的标准产物模板
-│       ├── 01-requirement-spec.md    # 默认需求方案模板
-│       ├── 01-delivery-brief.md      # 外挂 doc_output_skill 时的研发调度简报模板
-│       ├── 02-tech-design.md
-│       ├── 03-test-cases.md
-│       ├── 04-implementation-report.md
-│       ├── 05-qa-acceptance-report.md
-│       └── 06-requirement-acceptance.md
-└── scripts/
-    ├── dispatch_officer.py           # CLI 各司统一启动器（参数构造/_tmp 收口/PID 与 session 提取）
-    ├── install.py                    # 交互式 / CLI 安装脚本（三角色多模式与参数目录）
-    ├── install.sh                    # Shell 入口包装
-    └── watch_milestone.py            # 流式日志节点监听与 10 分钟静音超时兜底脚本
-```
-
-## 安装与角色指定
-
-安装时每位角色均可独立选择 `custom_agent`、`cli_tool`（`claude` / `codex` / `gemini` / `custom`）或 `prompt_role`，并保留模型与参数目录供筹谋司在运行时按需求难度自动选型：
+## 安装与升级（零 Token 本机扫描）
 
 ```bash
-# 交互式安装（推荐）
+# 交互式安装 / 跨大版本升级（先自动探测 claude/codex/agy/自定义CLI 与精确模型池）
 ./scripts/install.sh
 
-# 混合模式预览示例（含给筹谋司外挂文档 Skill、给督察司外挂真机验收 Skill）
-./scripts/install.sh --dry-run --non-interactive \
-  --req-type custom_agent --req-agent my-pm-agent \
-  --req-doc-skill /path/to/your-doc-output-skill/SKILL.md \
+# 非交互预设示例（核心 5+1 司标准预设 / classic 经典三司预设）
+./scripts/install.sh --dry-run --non-interactive --preset standard \
+  --req-type prompt_role --req-doc-skill ~/.agents/skills/product-requirement-output/SKILL.md \
+  --design-type cli_tool --design-cli agy \
   --tech-type cli_tool --tech-cli claude \
-  --qa-type cli_tool --qa-cli codex \
-  --qa-device-skill /path/to/your-device-qa-skill/SKILL.md
+  --review-type cli_tool --review-cli claude \
+  --qa-type cli_tool --qa-cli codex --qa-profile qa_cli --qa-device-skill ~/.agents/skills/mobile-device-qa/SKILL.md
 ```
 
-## 已完成架构设计 (`v0.3.0`)
+- **重装升级三模式**：检测到目标目录已有旧 `roles.json` 时，自动提供：① **全量升级重选**（旧配置作预填默认值，补齐 5+1 司与精确模型路由）；② **增量补选**（`--upgrade-keep-existing`，自动迁移旧三司并仅配置新增司）；③ **仅更新脚本文档**（`--keep-config`）。
+- **自定义 CLI 免手写模板**：选择 `custom` 后只需提供命令名（如 `opencode`），安装器自动解析 `--help` 并执行 15 秒空目录无头冒烟，通过即固化为可复用配置。
 
-- [x] **角色绑定与参数目录**：支持 `custom_agent` / `cli_tool` / `prompt_role`，并内置 `claude` / `codex` 真实非交互参数集；筹谋司支持可选外挂 `doc_output_skill`（与 `01-delivery-brief.md` 分层解耦）。
-- [x] **动态按难度调参**：默认由筹谋司在 Stage 1 根据需求复杂度与目标司参数目录决定当次模型与参数。
-- [x] **工作区与 Git 生命周期**：支持单仓与多仓库组合目录；默认复用筹谋司目录；有脏改动先上报用户，新建隔离区前先让用户确认纳入哪些仓库；全程不自动 commit；终验确认后逐仓 commit 并清理全部新建隔离区。
-- [x] **收敛式咨询与防死循环**：Stage 1 问答与 Stage 5/6 返工均不设固定上限，基于语义停滞检测熔断升级。
-- [x] **开放输入与 `/grill-me` 可跳过**：缺少权限或资料时主动向用户申请；Figma 优先 `FIGMA_TOKEN` REST API。
-- [x] **技术方案直接执行 + 执行期风险上报**：`02-tech-design.md` 不设前置审批；新发现风险经 `工造司 -> 筹谋司 -> 用户` 上报。
-- [x] **官方真机与自动化双验收**：内置 Web 浏览器、Android UI 自动化、iOS XCTest/XCUITest、鸿蒙/Flutter 测试套件验收规范。
-- [x] **产物隔离存放与模板精简**：统一输出至 Conversation Artifacts 目录，完成 `01`–`06` 模板精简。
-- [x] **CLI 流式进度与节点+超时兜底**：调度 `claude`/`codex` 时开启流式输出，要求各司按关键节点输出 `[MILESTONE]`，并通过 `scripts/watch_milestone.py` 实现节点触发播报 + 10 分钟（`600s`）无响应超时兜底。
-- [x] **分阶段会话复用与提速优化**：Stage 3–5 支持 `claude --resume` / `codex exec resume` 增量续跑、阶段×难度精细调参、构建权限前置放行及 Codex 代理零重连兜底。
-- [x] **会话粘性与闭环三层清理**：进行中的交付流程自动锁定三司协同（不跳过各司直接改代码）；终验 `git commit` 后自动清理隔离工作区、`temp_paths` 临时文件及过程性文档，保留最终业务文档与 `completed` 状态哨兵（异常中止 `aborted` 同理清理）。
-- [x] **闭环加固与 `simple` 快车道**：支持 `simple` 需求快车道（跳过不必要咨询、合入简化设计、合并 QA 编写与实测）、多仓库分键 `cli_sessions`、轻量 CLI Profile 加速、`codex exec resume` 参数兼容与 `watch_milestone.py --pid` 崩溃秒级感知。
-- [x] **五场景路由、`paused` 挂起态与分 Phase 交付**：按 `feature` / `bugfix` / `tech_refactor` / `cross_platform_sync` / `spec_only` 自动裁剪外挂业务文档与步骤；支持等待外部评审时挂起恢复及超大跨仓需求分 Phase 闭环。
-- [x] **基于 Demo 的人话定稿文档规范**：涉及界面/交互变化时先定稿 Demo，再直接基于 Demo 生成无色值、无 HTTP 状态码、无算法/接口术语的人话业务定稿文档；开发期规则微调须先同步 Demo 再重新定稿业务文档。
-- [x] **SSOT 去重与外部各司最小上下文**：各规则保持单一事实来源（SSOT），主协调器按 Stage 懒加载参考文档，外部 CLI 各司（`claude` / `codex`）仅加载各自 1 页角色卡与精准上下文，大幅降低冷启动与续跑 Token 消耗并消除规则漂移。
+## `v1.0.0` 核心升级特性
+
+- **双模统一运行时内核**：彻底剥离“CLI 默认化”硬编码，将通用调度契约（[role-dispatch.md](./references/role-dispatch.md)）与 [cli-runtime.md](./references/cli-runtime.md) / [session-runtime.md](./references/session-runtime.md) 解耦；CLI（`claude`/`codex`/`agy`/`gemini`/`custom`）、宿主原生子会话与混合部署均享同等级观测与护栏。
+- **精确模型透明化 & 动态升降档**：通过 [probe_env.py](./scripts/probe_env.py) 零 Token 捞出本机真实模型 ID（如 `claude-opus-5-5`、`gpt-6.2-sol`、`gemini-4-neon-high`），在 `roles.json` 配置 `default_routing` 基线，运行期支持按实战返工/收尾自动升降档并在 Gate 1 与历史记录显式亮牌。
+- **准 · 快 · 省工程防线**：
+  - Claude 后台默认 `--bare`（省 87.8% 冷启动并跳过桌面 Hook），御史司硬封 `--restricted` / `read-only` / `EnableWriteTools=False`；
+  - [dispatch_officer.py](./scripts/dispatch_officer.py) 收尾自动校验主仓 + `readonly_deps` 依赖仓污染与 `allowed_paths` 白名单，支持同仓 `--isolate-shard` Worktree 分片；
+  - [watch_milestone.py](./scripts/watch_milestone.py) 全适配流式监听 + `loop_warning` 死循环预警 + `busy_building` 编译子进程树防误报；
+  - 统一「重周期计次 + 稳态点三段式负向知识接力」替换机械消息计数熔断。

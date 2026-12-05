@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0.0",
+  "source_baseline": "./design-baseline.json",
+  "colors": {
+    "surface_primary": { "light": "#FFFFFF", "dark": "#121212" },
+    "text_primary": { "light": "#1A1A1A", "dark": "#F5F5F5" },
+    "accent_primary": { "light": "#2563EB", "dark": "#60A5FA" },
+    "danger": { "light": "#DC2626", "dark": "#F87171" }
+  },
+  "typography": {
+    "title_md": { "size_px": 18, "line_height_px": 24, "weight": 600 },
+    "body_md": { "size_px": 14, "line_height_px": 20, "weight": 400 }
+  },
+  "spacing_px": { "xs": 4, "sm": 8, "md": 16, "lg": 24 },
+  "radius_px": { "card": 12, "button": 8 },
+  "component_mapping": {
+    "primary_cta": "复用既有 PrimaryButton，禁止局部重写圆角与高度"
+  }
+}

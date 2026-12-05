@@ -1,4 +1,4 @@
-# Artifact Directory Layout (`<artifact_dir>/requirement-delivery/`)
+# Artifact Directory Layout (`<artifact_dir>/requirement-delivery/` · `v1.0.0`)
 
 所有交付产物与状态元数据均存放在 Conversation Artifacts 目录下，不污染目标代码仓库。
 
@@ -6,37 +6,33 @@
 
 ```text
 <artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/
-├── meta.json                      # 状态哨兵、工作区、参数、cli_sessions 与临时路径登记
-├── dispatch-history.jsonl         # 调度器留存每次 CLI 调用的轻量元数据
+├── meta.json                      # 状态哨兵、工作区、模型决策、role_sessions 与临时路径登记
+├── dispatch-history.jsonl         # 每次派发/升降档/违规审计留痕
+├── task-graph.json                # [standard/complex] 任务级 DAG（由 scripts/task_graph.py 管理）
 ├── 01-requirement-spec.md         # [默认模式] 需求方案文档（Gate 1）
-├── <需求名称>.md                   # [外挂模式] 基于定稿 Demo 生成的人话业务文档
-├── <需求名称>-demo/                # [外挂模式且有 UI 变化] 交互 Demo（或单文件 .html）
-├── 01-delivery-brief.md           # [外挂模式] 对内研发调度与工程执行口径简报（Gate 1）
-├── 02-tech-design.md              # 工造司：技术设计（simple 快车道并入 04）
-├── 03-test-cases.md               # 督察司：官方测试用例（simple 快车道并入 05）
-├── 04-implementation-report.md    # 工造司：实现与自测报告（多端并行时分写 04-impl-<scope>.md）
+├── <需求名称>.md                   # [外挂模式] 基于定稿原型生成的人话业务文档
+├── design-baseline.json           # [绘卷司] 既有项目视觉基线提取
+├── design-preview/                # [绘卷司 / 外挂 Demo] 屏内纯净可交互原型（含 6 态 + 多语言切换壳）
+├── 02a-design-spec.md             # [绘卷司] 交互与六态规范
+├── 02b-design-tokens.json         # [绘卷司] 机器可读 Design Tokens 真源
+├── 01-delivery-brief.md           # [外挂模式] 对内调度、精确模型与预消化代码包（Stage 7 清理）
+├── 02-tech-design.md              # 工造司：技术设计（simple/feature_lite 并入 04）
+├── 02d-interface-contract.md      # [跨端/前后端] 冻结接口契约锁
+├── 03-test-cases.md               # 督察司：官方测试用例
+├── 04-implementation-report.md    # 工造司：实现报告（多端分写 04-impl-<scope>.md）
+├── 04r-code-review.md             # [御史司] 硬只读 Diff 审查报告
 ├── 05-qa-acceptance-report.md     # 督察司：官方验收报告（Gate 2）
-├── 06-requirement-acceptance.md   # 筹谋司：业务/视觉验收报告与清理清单（Gate 3）
-├── evidence/                      # [按需] 需随终态留存的验收截图（终态报告链接不得指向 _tmp/）
-└── _tmp/                          # 统一临时目录（prompt/jsonl日志/PID/过程截图，Layer 3 一并清）
+├── 06-requirement-acceptance.md   # 筹谋司 & 绘卷司：业务与视觉走查验收报告（Gate 3）
+├── evidence/                      # 随终态留存的真机/自动化验收截图（严禁指向 _tmp/）
+└── _tmp/                          # 统一临时目录（prompt / jsonl / status / shards / logs，Layer 3 清理）
 ```
 
-## 产物生命周期矩阵
-
-三层清理与 `aborted` 执行细则见 [workflow-state-machine.md](./workflow-state-machine.md#4-会话粘性pausedaborted-与三层清理ssot)。
-
-| 类别 | 包含内容 | Gate 4 提交后 / `aborted` 动作 |
-| :--- | :--- | :--- |
-| **Layer 1 隔离工作区** | 新建 `git worktree`、临时分支、`<isolated_root>` | 自动清理 |
-| **Layer 2 外部临时路径** | `meta.json.temp_paths` 仅记 `<run_dir>` **外部**路径（`/tmp/...`、`scratch/` 等） | 自动清理 |
-| **Layer 3 过程性文档** | `<run_dir>/` 下 `01-delivery-brief.md`、`02`–`06`、`*-走查记录.md`、`*-问题清单.md` 与 `_tmp/`（含旧 `prompts/`/`logs/`/`screenshots/`） | 自动清理 |
-| **终态保留产物** | 最终业务文档 `<需求名称>.md` + Demo（或 `01-requirement-spec.md`）、终态 `meta.json`、`dispatch-history.jsonl` | 保留（哨兵解锁会话） |
-
-## `meta.json` Schema 示例
+## `meta.json` Schema (`v1.0.0`)
 
 ```json
 {
-  "run_id": "20261201-example-feature",
+  "schema_version": "1.0.0",
+  "run_id": "20261205-example-feature",
   "feature_name": "示例需求名称",
   "scenario_type": "feature",
   "current_stage": "stage_1_analysis",
@@ -48,6 +44,7 @@
     "mode": "default",
     "isolated_root_path": null,
     "needs_cleanup": false,
+    "baseline_dirty_files": [],
     "repos": [
       {
         "name": "app-client",
@@ -55,6 +52,7 @@
         "isolated_path": null,
         "base_branch": "main",
         "isolated_branch": null,
+        "readonly_deps": [],
         "dirty_detected_at_start": false,
         "included_in_isolation": false
       }
@@ -62,11 +60,14 @@
   },
   "dispatch_decisions": {
     "difficulty": "standard",
-    "tech_officer": { "binding_type": "cli_tool", "selected_model": "sonnet", "selected_params": {}, "rationale": "" },
-    "qa_officer": { "binding_type": "cli_tool", "selected_model": "default", "selected_params": { "sandbox_by_scope": { "android": "workspace-write" } }, "rationale": "" }
+    "design_officer": { "binding_type": "cli_tool", "provider": "agy", "selected_model": "gemini-4-neon-high", "effort": "high", "rationale": "" },
+    "tech_officer":   { "binding_type": "cli_tool", "provider": "claude", "selected_model": "claude-sonnet-5-5", "effort": "high", "rationale": "" },
+    "review_officer": { "binding_type": "cli_tool", "provider": "claude", "selected_model": "claude-sonnet-5-5", "effort": "medium", "readonly": true, "rationale": "" },
+    "qa_officer":     { "binding_type": "cli_tool", "provider": "codex", "selected_model": "gpt-6.2-sol", "effort": "medium", "sandbox_by_scope": { "android": "workspace-write" }, "rationale": "" }
   },
   "gates": {
     "gate_1_user_spec_review": "pending",
+    "gate_1_5_design_review": "not_applicable",
     "gate_2_qa_acceptance": "pending",
     "gate_3_requirement_acceptance": "pending",
     "gate_4_user_final_acceptance": "pending"
@@ -78,9 +79,18 @@
     "live_api": { "status": "not_applicable", "evidence": [] },
     "user_acceptance": []
   },
-  "cli_sessions": {
-    "tech_officer": { "default": { "session_id": null, "turn_count": 0 } },
-    "qa_officer": { "default": { "thread_id": null, "turn_count": 0 } }
+  "role_sessions": {
+    "tech_officer": {
+      "default": {
+        "binding_type": "cli_tool",
+        "provider": "claude",
+        "session_ref": null,
+        "heavy_cycles": 0,
+        "light_turns": 0,
+        "peak_context_tokens": 0,
+        "cumulative_cache_read": 0
+      }
+    }
   },
   "rework_history": [],
   "escalations": [],
@@ -88,5 +98,3 @@
   "cleanup_summary": null
 }
 ```
-
-仅在修订替换旧 AC 时填写 `inputs.approved_spec`，包含生效文件、版本及被替换的 AC ID。验收证据摘要保留用例 ID、环境、结果和必要的测量值，便于清除临时日志后复盘。流程终态 `current_stage` 与分项实测状态分别读取。

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Unit and local integration test suite for `requirement-delivery` v1.0.0."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SKILL_ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS_DIR = SKILL_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from adapters import get_adapter
+from adapters.agy import AgyAdapter
+from adapters.claude import ClaudeAdapter
+from adapters.codex import CodexAdapter
+from adapters.custom import CustomAdapter
+import dispatch_officer
+import install
+import probe_env
+import task_graph
+import watch_milestone
+
+
+class AdapterCommandTests(unittest.TestCase):
+    def test_claude_bare_and_restricted_readonly(self) -> None:
+        adapter = ClaudeAdapter()
+        with mock.patch("adapters.claude._has_api_token", return_value=(True, "env:ANTHROPIC_AUTH_TOKEN")), \
+             mock.patch("adapters.claude._load_claude_settings", return_value=(Path("/tmp/fake-settings.json"), {"env": {"ANTHROPIC_AUTH_TOKEN": "x"}})):
+            cmd, meta = adapter.build_command(
+                prompt_text="hi",
+                workspace="/tmp/ws",
+                run_dir="/tmp/run",
+                role_cfg={"slim_bare_mode": True},
+                model="claude-sonnet-5-5",
+                effort="high",
+                readonly=False,
+            )
+            self.assertIn("--bare", cmd)
+            self.assertIn("--system-prompt-snapshot", cmd)
+            self.assertTrue(meta["bare_mode"])
+
+            ro_cmd, ro_meta = adapter.build_command(
+                prompt_text="review diff",
+                workspace="/tmp/ws",
+                run_dir="/tmp/run",
+                role_cfg={"slim_bare_mode": True},
+                model="claude-sonnet-5-5",
+                effort="medium",
+                readonly=True,
+            )
+            self.assertIn("--restricted", ro_cmd)
+            self.assertNotIn("--bare", ro_cmd)
+            self.assertIn("Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree", ro_cmd)
+            self.assertTrue(ro_meta["readonly"])
+
+    def test_codex_resume_omits_forbidden_flags_and_keeps_readonly(self) -> None:
+        adapter = CodexAdapter()
+        cmd, meta = adapter.build_command(
+            prompt_text="recheck",
+            workspace="/tmp/ws",
+            run_dir="/tmp/run",
+            role_cfg={"default_profile": "qa_cli"},
+            model="gpt-6.2-sol",
+            effort="xhigh",
+            resume_id="thread-123",
+            readonly=True,
+        )
+        self.assertEqual(cmd[:4], ["codex", "exec", "resume", "thread-123"])
+        for forbidden in ("-C", "--add-dir", "-s", "--approve-for-me", "-p"):
+            self.assertNotIn(forbidden, cmd)
+        self.assertIn('sandbox_mode="read-only"', cmd)
+        self.assertEqual(meta["sandbox"], "read-only")
+
+    def test_agy_uses_equals_p_flag_and_parses_stream(self) -> None:
+        adapter = AgyAdapter()
+        cmd, meta = adapter.build_command(
+            prompt_text="design ui",
+            workspace="/tmp/ws",
+            run_dir="/tmp/run",
+            role_cfg={},
+            model="gemini-4-neon-high",
+            effort="high",
+            readonly=True,
+        )
+        self.assertIn("-p=design ui", cmd)
+        self.assertIn("--mode", cmd)
+        self.assertEqual(cmd[cmd.index("--mode") + 1], "plan")
+        self.assertIn("--sandbox", cmd)
+        self.assertEqual(meta["preset"], "agy")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_p = Path(tmp) / "agy.jsonl"
+            log_p.write_text(
+                "\n".join([
+                    json.dumps({"event": "init", "conversation_id": "conv-abc"}),
+                    json.dumps({"event": "step_update", "step_update": {"conversation_id": "conv-abc", "step_type": "agent_response", "text_delta": "[MILESTONE] Stage 1.5: 原型就绪\n"}}),
+                    json.dumps({"event": "result", "result": {"conversation_id": "conv-abc", "status": "SUCCESS", "response": "[MILESTONE] Stage 1.5: 原型就绪\nOK", "num_turns": 1, "usage": {"input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 50}}}),
+                ]),
+                encoding="utf-8",
+            )
+            cid, ms, msg, usage = adapter.summarize_log(log_p)
+            self.assertEqual(cid, "conv-abc")
+            self.assertEqual(ms, "[MILESTONE] Stage 1.5: 原型就绪")
+            self.assertIn("OK", msg or "")
+            self.assertEqual(usage["cache_read_tokens"], 50)
+
+
+class TaskGraphTests(unittest.TestCase):
+    def test_validate_ready_and_cycle_detection(self) -> None:
+        graph = {
+            "tasks": [
+                {"task_id": "T-00", "depends_on": [], "status": "pending"},
+                {"task_id": "T-01", "depends_on": ["T-00"], "status": "pending"},
+                {"task_id": "T-02", "depends_on": ["T-00"], "status": "pending"},
+            ]
+        }
+        ok, errs = task_graph.validate_graph(graph)
+        self.assertTrue(ok, errs)
+        self.assertEqual([t["task_id"] for t in task_graph.compute_ready_tasks(graph)], ["T-00"])
+        task_graph.update_task_status(graph, "T-00", "passed")
+        self.assertEqual([t["task_id"] for t in task_graph.compute_ready_tasks(graph)], ["T-01", "T-02"])
+
+        cyclic = {
+            "tasks": [
+                {"task_id": "A", "depends_on": ["B"], "status": "pending"},
+                {"task_id": "B", "depends_on": ["A"], "status": "pending"},
+            ]
+        }
+        ok_c, errs_c = task_graph.validate_graph(cyclic)
+        self.assertFalse(ok_c)
+        self.assertTrue(any("cycle" in e for e in errs_c))
+
+
+class DispatchFenceAndRoutingTests(unittest.TestCase):
+    def _init_git_repo(self, path: Path) -> None:
+        path.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "init", "-q"], cwd=str(path), check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=str(path), check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=str(path), check=True)
+        (path / "src").mkdir(exist_ok=True)
+        (path / "src" / "main.py").write_text("print('hello')\n", encoding="utf-8")
+        (path / "other.py").write_text("print('other')\n", encoding="utf-8")
+        subprocess.run(["git", "add", "."], cwd=str(path), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(path), check=True)
+
+    def test_dynamic_routing_and_fence_violations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "app"
+            dep = root / "shared-lib"
+            run_dir = root / "run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            self._init_git_repo(ws)
+            self._init_git_repo(dep)
+
+            # Create a fake custom CLI binary (python script) that mutates out-of-scope file and readonly_dep
+            fake_cli = root / "fake-cli"
+            fake_cli.write_text(
+                f"""#!/usr/bin/env python3
+import pathlib, sys
+pathlib.Path({str(ws)!r}, "other.py").write_text("mutated\\n")
+pathlib.Path({str(dep)!r}, "src", "main.py").write_text("dep mutated\\n")
+print("[MILESTONE] Done")
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+
+            cfg_path = root / "roles.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "schema_version": "1.0.0",
+                    "roles": {
+                        "tech_officer": {
+                            "binding_type": "cli_tool",
+                            "provider": "custom",
+                            "base_command": str(fake_cli),
+                            "selection_mode": "auto_with_baseline",
+                            "default_routing": {
+                                "complex_plan": {"model": "claude-opus-5-5"},
+                                "complex_impl": {"model": "claude-sonnet-5-5"},
+                            },
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (run_dir / "meta.json").write_text(
+                json.dumps({
+                    "workspace": {
+                        "root_path": str(root),
+                        "repos": [{
+                            "name": "app",
+                            "original_path": str(ws),
+                            "readonly_deps": ["shared-lib"],
+                        }],
+                    }
+                }),
+                encoding="utf-8",
+            )
+            prompt_p = root / "prompt.txt"
+            prompt_p.write_text("do work", encoding="utf-8")
+
+            # 1. Dry-run verifies baseline tier routing + runtime override
+            res_dry = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "dispatch_officer.py"),
+                    "--config", str(cfg_path),
+                    "--role", "tech_officer",
+                    "--tag", "t1",
+                    "--tier", "complex_plan",
+                    "--workspace", str(ws),
+                    "--run-dir", str(run_dir),
+                    "--prompt-file", str(prompt_p),
+                    "--dry-run",
+                ],
+                text=True, capture_output=True, check=True,
+            )
+            dry_obj = json.loads(res_dry.stdout.strip().splitlines()[-1])
+            self.assertEqual(dry_obj["model_applied"], "claude-opus-5-5")
+            self.assertEqual(dry_obj["routing_source"], "baseline_routing(complex_plan)")
+
+            # 2. Live execution catches BOTH out_of_scope_write AND readonly_dep_mutated
+            res_run = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "dispatch_officer.py"),
+                    "--config", str(cfg_path),
+                    "--role", "tech_officer",
+                    "--tag", "t2",
+                    "--tier", "complex_impl",
+                    "--model", "claude-opus-5-5",
+                    "--escalation-reason", "rework_2_same_root_cause",
+                    "--allowed-paths", "src/**",
+                    "--workspace", str(ws),
+                    "--run-dir", str(run_dir),
+                    "--prompt-file", str(prompt_p),
+                ],
+                text=True, capture_output=True, check=True,
+            )
+            fin_obj = json.loads(res_run.stdout.strip().splitlines()[-1])
+            vtypes = {v["type"] for v in fin_obj["violations"]}
+            self.assertEqual(vtypes, {"out_of_scope_write", "readonly_dep_mutated"})
+            self.assertTrue(Path(fin_obj["last_message_file"]).is_file())
+
+
+class WatcherAndInstallTests(unittest.TestCase):
+    def test_watcher_handles_agy_and_loop_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            tmp_dir = run_dir / "_tmp"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            (tmp_dir / "w1.status.json").write_text(
+                json.dumps({
+                    "tag": "w1",
+                    "role": "design_officer",
+                    "scope": "default",
+                    "pid": os.getpid(),
+                    "state": "running",
+                    "started_epoch": 1000.0,
+                    "step_count": 46,
+                    "repeat_cmd_streak": 3,
+                    "last_action": "Bash: flutter test",
+                }),
+                encoding="utf-8",
+            )
+            (tmp_dir / "w1.jsonl").write_text(
+                json.dumps({"event": "step_update", "step_update": {"text_delta": "[MILESTONE] Stage 1.5: Tokens 锁定\n"}}) + "\n",
+                encoding="utf-8",
+            )
+            res = watch_milestone.watch_run_dir(
+                run_dir=run_dir,
+                timeout_seconds=10,
+                prefix="[MILESTONE]",
+                poll_interval=0.2,
+                coalesce_seconds=0.1,
+                startup_grace_seconds=0.5,
+            )
+            ttypes = {t["type"] for t in res["triggers"]}
+            self.assertIn("milestone", ttypes)
+            self.assertIn("loop_warning", ttypes)
+            self.assertIn("bloat_warning", ttypes)
+
+    def test_install_upgrade_keep_existing_and_presets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "installed-skill"
+            (target / "config").mkdir(parents=True, exist_ok=True)
+            old_roles = {
+                "schema_version": "0.3.0",
+                "roles": {
+                    "requirement_officer": {
+                        "binding_type": "prompt_role",
+                        "doc_output_skill": "/Users/hello/.agents/skills/product-requirement-output/SKILL.md",
+                    },
+                    "tech_officer": {"binding_type": "cli_tool", "cli_preset": "claude"},
+                    "qa_officer": {
+                        "binding_type": "cli_tool",
+                        "cli_preset": "codex",
+                        "default_profile": "qa_cli",
+                        "device_qa_skill": "/Users/hello/.agents/skills/mobile-device-qa/SKILL.md",
+                    },
+                },
+            }
+            (target / "config" / "roles.json").write_text(json.dumps(old_roles), encoding="utf-8")
+
+            # Upgrade keeping existing 3 roles while adding design_officer & review_officer
+            rc = install.main([
+                "--target", str(target),
+                "--non-interactive",
+                "--force",
+                "--upgrade-keep-existing",
+                "--design-type", "cli_tool",
+                "--design-cli", "agy",
+                "--review-type", "cli_tool",
+                "--review-cli", "claude",
+            ])
+            self.assertEqual(rc, 0)
+            migrated = json.loads((target / "config" / "roles.json").read_text(encoding="utf-8"))
+            self.assertEqual(migrated["schema_version"], "1.0.0")
+            self.assertEqual(
+                set(migrated["roles"].keys()),
+                {"requirement_officer", "design_officer", "tech_officer", "review_officer", "qa_officer"},
+            )
+            self.assertEqual(
+                migrated["roles"]["requirement_officer"]["doc_output_skill"],
+                "/Users/hello/.agents/skills/product-requirement-output/SKILL.md",
+            )
+            self.assertEqual(migrated["roles"]["qa_officer"]["default_profile"], "qa_cli")
+            self.assertTrue(migrated["roles"]["review_officer"]["readonly"])
+            self.assertTrue(migrated["roles"]["tech_officer"]["slim_bare_mode"])
+            self.assertEqual(migrated["roles"]["design_officer"]["provider"], "agy")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

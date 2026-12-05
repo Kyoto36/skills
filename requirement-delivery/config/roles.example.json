@@ -1,86 +1,153 @@
 {
-  "schema_version": "0.3.0",
+  "schema_version": "1.0.0",
+  "preset": "standard_5_plus_1",
   "roles": {
     "requirement_officer": {
       "title": "筹谋司",
       "binding_type": "prompt_role",
+      "enabled": true,
+      "readonly": false,
+      "capabilities": ["requirement_analysis", "prd_output", "business_acceptance"],
       "prompt_file": "roles/requirement-officer.md",
       "doc_output_skill": "",
-      "selection_mode": "auto_by_requirement_officer",
+      "selection_mode": "auto_with_baseline",
       "default_model": "inherit",
-      "parameter_catalog": {
-        "models": [
-          "flash_lite",
-          "flash",
-          "inherit",
-          "pro"
-        ],
-        "notes": "筹谋司可选模型池；默认 inherit，复杂需求分析可由主协调器或用户提升至 pro。"
+      "available_models": [
+        { "id": "flash_lite", "tier": "fast" },
+        { "id": "flash", "tier": "fast" },
+        { "id": "inherit", "tier": "balanced" },
+        { "id": "pro", "tier": "flagship" }
+      ],
+      "default_routing": {
+        "simple": { "model": "inherit" },
+        "standard": { "model": "inherit" },
+        "complex_plan": { "model": "pro" }
       },
-      "notes": ""
+      "notes": "专注业务分析、Demo 人话文档定稿与 Stage 6 业务闭环验收。"
+    },
+    "design_officer": {
+      "title": "绘卷司",
+      "binding_type": "prompt_role",
+      "enabled": true,
+      "readonly": false,
+      "capabilities": ["design_baseline_scan", "ui_prototype", "design_tokens", "design_qa"],
+      "prompt_file": "roles/design-officer.md",
+      "selection_mode": "auto_with_baseline",
+      "default_model": "inherit",
+      "available_models": [
+        { "id": "flash", "tier": "fast" },
+        { "id": "inherit", "tier": "balanced" },
+        { "id": "pro", "tier": "flagship" }
+      ],
+      "default_routing": {
+        "simple": { "model": "inherit" },
+        "standard": { "model": "pro" },
+        "complex_plan": { "model": "pro" }
+      },
+      "notes": "安装时不绑定默认 CLI 引擎，由用户根据本机探测结果自选（cli_tool / custom_agent / prompt_role）。"
     },
     "tech_officer": {
       "title": "工造司",
       "binding_type": "prompt_role",
+      "enabled": true,
+      "readonly": false,
+      "capabilities": ["tech_design", "contract_lock", "implementation", "unit_test"],
       "prompt_file": "roles/tech-officer.md",
-      "selection_mode": "auto_by_requirement_officer",
+      "slim_bare_mode": true,
+      "selection_mode": "auto_with_baseline",
       "default_model": "inherit",
-      "parameter_catalog": {
-        "models": [
-          "flash_lite",
-          "flash",
-          "inherit",
-          "pro"
-        ],
-        "notes": "由筹谋司根据需求难度与复杂度动态选择。"
+      "available_models": [
+        { "id": "flash", "tier": "fast" },
+        { "id": "inherit", "tier": "balanced" },
+        { "id": "pro", "tier": "flagship" }
+      ],
+      "default_routing": {
+        "simple": { "model": "inherit" },
+        "standard": { "model": "inherit" },
+        "complex_plan": { "model": "pro" },
+        "complex_impl": { "model": "inherit" },
+        "rework_polish": { "model": "inherit" }
       },
-      "notes": ""
+      "notes": "负责技术设计（含跨端契约冻结）、编码与自测；CLI 模式下默认启用 --bare 极速省流模式。"
+    },
+    "review_officer": {
+      "title": "御史司",
+      "binding_type": "prompt_role",
+      "enabled": true,
+      "readonly": true,
+      "capabilities": ["code_review", "diff_audit", "security_check"],
+      "prompt_file": "roles/review-officer.md",
+      "slim_bare_mode": true,
+      "selection_mode": "auto_with_baseline",
+      "default_model": "inherit",
+      "available_models": [
+        { "id": "flash", "tier": "fast" },
+        { "id": "inherit", "tier": "balanced" },
+        { "id": "pro", "tier": "flagship" }
+      ],
+      "default_routing": {
+        "simple": { "model": "flash" },
+        "standard": { "model": "inherit" },
+        "complex_plan": { "model": "pro" }
+      },
+      "notes": "真机 QA 前置只读审查官署（readonly=true），脚本与宿主层强制禁写。"
     },
     "qa_officer": {
       "title": "督察司",
       "binding_type": "prompt_role",
+      "enabled": true,
+      "readonly": false,
+      "capabilities": ["test_cases", "device_qa", "automation_qa"],
       "prompt_file": "roles/qa-officer.md",
       "device_qa_skill": "",
-      "selection_mode": "auto_by_requirement_officer",
+      "selection_mode": "auto_with_baseline",
       "default_model": "inherit",
-      "parameter_catalog": {
-        "models": [
-          "flash_lite",
-          "flash",
-          "inherit",
-          "pro"
-        ],
-        "notes": "由筹谋司根据需求难度与复杂度动态选择。"
+      "available_models": [
+        { "id": "flash", "tier": "fast" },
+        { "id": "inherit", "tier": "balanced" },
+        { "id": "pro", "tier": "flagship" }
+      ],
+      "default_routing": {
+        "simple": { "model": "flash" },
+        "standard": { "model": "inherit" },
+        "complex_plan": { "model": "pro" },
+        "rework_polish": { "model": "inherit" }
       },
-      "notes": ""
+      "notes": "负责边界分析、高风险断言前置、Diff 优先官方真机/自动化验收与语义熔断。"
     }
   },
   "workflow": {
     "artifact_storage": "conversation_artifacts",
     "artifact_subdir": "requirement-delivery",
     "workspace_policy": {
-      "owner": "requirement_officer",
-      "default_location": "requirement_officer_cwd",
+      "owner": "orchestrator",
+      "default_location": "orchestrator_cwd",
       "multi_repo_support": true,
       "dirty_workspace_action": "escalate_to_user",
       "isolated_repo_selection": "confirm_with_user",
+      "isolate_concurrent_same_repo_shards": true,
       "commit_policy": "after_user_final_approval",
       "cleanup_isolated_workspace": true
     },
     "enable_parallel_qa_case_authoring": true,
+    "enable_review_micro_gate": true,
+    "enable_task_dag": true,
     "loop_guard": "semantic_stall_detection",
-    "parameter_selection": "auto_by_requirement_officer",
+    "parameter_selection": "auto_with_baseline",
     "progress_reporting": {
       "enabled": true,
       "stream_cli_output": true,
       "mode": "milestone_with_timeout",
       "milestone_prefix": "[MILESTONE]",
-      "silence_timeout_seconds": 600,
+      "silence_timeout_seconds": 300,
       "watcher_script": "scripts/watch_milestone.py"
     },
     "session_persistence": {
       "sticky_until_completed": true,
-      "forbid_orchestrator_direct_code_edit": true
+      "forbid_orchestrator_direct_code_edit": true,
+      "max_heavy_cycles_before_relay": 3,
+      "cli_cache_read_threshold": 4000000,
+      "subagent_step_cache_threshold": 160000
     },
     "cleanup_policy": {
       "cleanup_isolated_workspace": true,
@@ -93,16 +160,21 @@
       "enabled": true,
       "skip_stage1_external_consult_when_clear": true,
       "inline_tech_design_in_impl_report": true,
-      "merge_qa_cases_and_acceptance": true
+      "merge_qa_cases_and_acceptance": true,
+      "skip_review_micro_gate": true
     },
     "scenario_routing": {
       "enabled": true,
       "default_scenario": "feature",
       "supported_scenarios": [
         "feature",
+        "feature_lite",
+        "ui_design_only",
         "bugfix",
         "tech_refactor",
         "cross_platform_sync",
+        "api_data_migration",
+        "security_perf_audit",
         "spec_only"
       ],
       "allow_paused_state": true,

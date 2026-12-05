@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Installer for the requirement-delivery skill.
+"""Installer & configurator for `requirement-delivery` v1.0.0.
 
-Supports designating each of the three roles:
-  - 筹谋司 (requirement_officer)
-  - 工造司 (tech_officer)
-  - 督察司 (qa_officer)
-using any of three binding modes:
-  1. custom_agent : existing Antigravity custom agent name
-  2. cli_tool     : external CLI tool (claude / codex / gemini / custom)
-  3. prompt_role  : standalone prompt file + parameter catalog
+Key v1.0.0 capabilities:
+- Zero-token pre-scan via `probe_env.py` before asking questions (shows exact
+  installed CLIs, readiness, exact model IDs, efforts, and profiles).
+- Supports `--preset standard` (core 5+1 officers) and `--preset classic` (3 officers).
+- Three upgrade modes when `<target>/config/roles.json` already exists:
+  1. Full re-selection with old values prefilled (default for 0.3.0 -> 1.0.0).
+  2. `--upgrade-keep-existing`: migrate existing roles to v1.0.0 and only prompt new ones.
+  3. `--keep-config`: keep existing roles.json untouched while refreshing scripts & docs.
+- Custom CLI onboarding by binary name only (`probe_custom_binary` --help + 15s smoke test).
 """
 
 from __future__ import annotations
@@ -19,93 +20,56 @@ import json
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
-SKILL_ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from adapters.custom import probe_custom_binary
+from probe_env import detect_host_environment, probe_all_providers
+
+
+SKILL_ROOT = SCRIPT_DIR.parent
 EXAMPLE_CONFIG_PATH = SKILL_ROOT / "config" / "roles.example.json"
 DEFAULT_TARGET = Path.home() / ".agents" / "skills" / "requirement-delivery"
-
 BINDING_TYPES = ("custom_agent", "cli_tool", "prompt_role")
+SUBAGENT_DEFAULT_MODELS = [
+    {"id": "flash_lite", "tier": "fast"},
+    {"id": "flash", "tier": "fast"},
+    {"id": "inherit", "tier": "balanced"},
+    {"id": "pro", "tier": "flagship"},
+]
 
-SUBAGENT_DEFAULT_MODELS = ["flash_lite", "flash", "inherit", "pro"]
-
-CLI_PRESETS: Dict[str, Dict[str, Any]] = {
-    "claude": {
-        "base_command": "claude -p",
-        "default_catalog": {
-            "models": ["sonnet", "opus", "fable", "haiku"],
-            "effort_levels": ["low", "medium", "high", "xhigh", "max"],
-            "permission_modes": ["acceptEdits", "auto", "bypassPermissions", "default", "plan"],
-            "tunable_flags": {
-                "model": "--model {model}",
-                "effort": "--effort {effort}",
-                "permission_mode": "--permission-mode {permission_mode}",
-                "allowed_tools": "--allowedTools {allowed_tools}",
-                "add_dir": "--add-dir {artifact_dir}",
-                "stream": "--verbose --output-format stream-json",
-                "resume": "--resume {session_id}",
-                "prompt_separator": "--",
-            },
-        },
-    },
-    "codex": {
-        "base_command": "codex exec",
-        "default_catalog": {
-            "models": ["default"],
-            "reasoning_efforts": ["low", "medium", "high", "xhigh"],
-            "sandbox_modes": ["workspace-write", "read-only", "danger-full-access"],
-            "tunable_flags": {
-                "workspace": "-C {workspace_dir}",
-                "add_dir": "--add-dir {artifact_dir}",
-                "model": "-m {model}",
-                "effort": "-c model_reasoning_effort={effort}",
-                "sandbox": "-s {sandbox}",
-                "approval": "--approve-for-me",
-                "profile": "-p {profile}",
-                "skip_git_repo_check": "--skip-git-repo-check",
-                "respect_system_proxy": "-c features.respect_system_proxy=true",
-                "json_stream": "--json",
-                "resume_subcommand": "cd {workspace_dir} && codex exec resume {thread_id} --skip-git-repo-check --json",
-            },
-        },
-    },
-    "gemini": {
-        "base_command": "gemini -p",
-        "default_catalog": {
-            "models": ["gemini-2.5-pro", "gemini-2.5-flash"],
-            "approval_modes": ["default", "auto_edit", "yolo"],
-            "tunable_flags": {
-                "model": "-m {model}",
-                "approval": "--approval-mode {approval_mode}",
-            },
-        },
-    },
-    "custom": {
-        "base_command": "",
-        "default_catalog": {
-            "models": [],
-            "tunable_flags": {},
-        },
-    },
-}
-
-ROLE_DEFINITIONS = (
-    ("requirement_officer", "筹谋司", "req", "roles/requirement-officer.md"),
-    ("tech_officer", "工造司", "tech", "roles/tech-officer.md"),
-    ("qa_officer", "督察司", "qa", "roles/qa-officer.md"),
+ROLE_DEFINITIONS_ALL: Tuple[Tuple[str, str, str, str, bool], ...] = (
+    ("requirement_officer", "筹谋司", "req", "roles/requirement-officer.md", False),
+    ("design_officer", "绘卷司", "design", "roles/design-officer.md", False),
+    ("tech_officer", "工造司", "tech", "roles/tech-officer.md", False),
+    ("review_officer", "御史司", "review", "roles/review-officer.md", True),
+    ("qa_officer", "督察司", "qa", "roles/qa-officer.md", False),
 )
+
+CLASSIC_ROLE_KEYS = {"requirement_officer", "tech_officer", "qa_officer"}
 
 
 def load_base_config() -> Dict[str, Any]:
-    """Load config/roles.example.json as the base configuration."""
     if not EXAMPLE_CONFIG_PATH.is_file():
         raise FileNotFoundError(f"Missing template config: {EXAMPLE_CONFIG_PATH}")
-    with EXAMPLE_CONFIG_PATH.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+    return json.loads(EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def load_existing_target_config(target: Path) -> Optional[Dict[str, Any]]:
+    cfg_path = target / "config" / "roles.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 
 def prompt_value(label: str, default: str = "", required: bool = False) -> str:
-    """Prompt the user for a value with optional default and required check."""
     while True:
         suffix = f" [{default}]" if default else ""
         answer = input(f"  {label}{suffix}: ").strip()
@@ -116,44 +80,183 @@ def prompt_value(label: str, default: str = "", required: bool = False) -> str:
         return value
 
 
-def prompt_binding_type(role_title: str, default_type: str) -> str:
-    """Prompt the user to choose a binding type (1/2/3 or name)."""
-    options = {
-        "1": "custom_agent",
-        "2": "cli_tool",
-        "3": "prompt_role",
-    }
-    print(f"  请选择 [{role_title}] 的绑定方式:")
-    print("    1) custom_agent - 已有 Antigravity 自定义 Agent 名称")
-    print("    2) cli_tool     - 外部 CLI 工具 (claude / codex / gemini / custom)")
-    print("    3) prompt_role  - 独立 Prompt 角色定义")
+def _recommend_routing_from_probe(
+    provider: str,
+    probe_info: Dict[str, Any],
+    role_key: str,
+    readonly: bool,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, str]]]:
+    """Build exact available_models and baseline default_routing from zero-token probe output."""
+    models = list(probe_info.get("available_models") or [])
+    if not models:
+        models = [{"id": probe_info.get("default_model") or "default", "tier": "balanced", "efforts": ["low", "medium", "high"]}]
+
+    def _pick(prefer_tiers: Tuple[str, ...]) -> str:
+        for t in prefer_tiers:
+            for m in models:
+                if m.get("tier") == t:
+                    return str(m["id"])
+        return str(probe_info.get("default_model") or models[0]["id"])
+
+    fast_m = _pick(("fast", "balanced"))
+    bal_m = _pick(("balanced", "flagship"))
+    flag_m = _pick(("flagship", "balanced"))
+
+    efforts = set(probe_info.get("supported_efforts") or [])
+    has_eff = bool(efforts)
+
+    def _node(m_id: str, eff: str) -> Dict[str, str]:
+        d: Dict[str, str] = {"model": m_id}
+        if has_eff:
+            d["effort"] = eff if eff in efforts else ("high" if "high" in efforts else sorted(efforts)[0])
+        return d
+
+    if readonly or role_key == "review_officer":
+        routing = {
+            "simple": _node(fast_m, "low"),
+            "standard": _node(bal_m, "medium"),
+            "complex_plan": _node(flag_m, "high"),
+        }
+    elif role_key == "qa_officer":
+        routing = {
+            "simple": _node(bal_m, "low"),
+            "standard": _node(bal_m, "medium"),
+            "complex_plan": _node(flag_m, "high"),
+            "rework_polish": _node(bal_m, "medium"),
+        }
+    elif role_key == "design_officer":
+        routing = {
+            "simple": _node(bal_m, "medium"),
+            "standard": _node(flag_m, "medium"),
+            "complex_plan": _node(flag_m, "high"),
+        }
+    else:
+        routing = {
+            "simple": _node(bal_m, "medium"),
+            "standard": _node(bal_m, "high"),
+            "complex_plan": _node(flag_m, "high"),
+            "complex_impl": _node(bal_m, "high"),
+            "rework_polish": _node(bal_m, "medium"),
+        }
+    return models, routing
+
+
+def _migrate_v03_role(role_key: str, old_cfg: Dict[str, Any], template_cfg: Dict[str, Any], providers: Dict[str, Any]) -> Dict[str, Any]:
+    """Upgrade a v0.3.0 role entry cleanly into v1.0.0 schema while preserving user choices."""
+    merged = copy.deepcopy(template_cfg)
+    btype = str(old_cfg.get("binding_type") or merged.get("binding_type") or "prompt_role")
+    merged["binding_type"] = btype
+    merged["enabled"] = True
+
+    if role_key == "requirement_officer" and "doc_output_skill" in old_cfg:
+        merged["doc_output_skill"] = old_cfg.get("doc_output_skill") or ""
+    if role_key == "qa_officer" and "device_qa_skill" in old_cfg:
+        merged["device_qa_skill"] = old_cfg.get("device_qa_skill") or ""
+
+    if btype == "cli_tool":
+        prov = str(old_cfg.get("provider") or old_cfg.get("cli_preset") or "claude").lower()
+        merged["provider"] = prov
+        merged["cli_preset"] = prov
+        merged.pop("default_model", None)
+        if prov == "claude":
+            merged["slim_bare_mode"] = old_cfg.get("slim_bare_mode", True)
+        if old_cfg.get("default_profile"):
+            merged["default_profile"] = old_cfg["default_profile"]
+        if old_cfg.get("invocation_template"):
+            merged["invocation_template"] = old_cfg["invocation_template"]
+        pinfo = providers.get(prov) or {}
+        avail, routing = _recommend_routing_from_probe(prov, pinfo, role_key, bool(merged.get("readonly")))
+        merged["available_models"] = avail
+        merged["default_routing"] = old_cfg.get("default_routing") or routing
+        if old_cfg.get("fixed_model"):
+            merged["selection_mode"] = "fixed"
+            merged["fixed_model"] = old_cfg["fixed_model"]
+        else:
+            merged["selection_mode"] = "auto_with_baseline"
+    elif btype == "custom_agent":
+        merged["agent_name"] = old_cfg.get("agent_name") or ""
+        merged["default_model"] = old_cfg.get("default_model") or "inherit"
+    return merged
+
+
+def _print_probe_summary(providers: Dict[str, Dict[str, Any]], host: Dict[str, Any]) -> None:
+    print("=== 本机环境探测报告 (零 Token) ===")
+    host_tag = "就绪 (支持原生子会话)" if host.get("supports_native_subagents") else "未检测到宿主 LS 环境 (建议优先 CLI)"
+    print(f"  宿主原生子会话: {host_tag}")
+    for name, info in providers.items():
+        if not info.get("installed"):
+            print(f"  - {name:<8}: 未安装")
+            continue
+        status = "就绪" if info.get("ready") else "已安装(待检查认证)"
+        ver = info.get("version") or "unknown"
+        models = [m.get("id") for m in (info.get("available_models") or [])]
+        preview = ", ".join(models[:4]) + (f" ... 共{len(models)}个" if len(models) > 4 else "")
+        profs = f" | Profiles: {','.join(info['profiles'])}" if info.get("profiles") else ""
+        print(f"  - {name:<8}: {status} ({ver}) | 默认={info.get('default_model')} | 模型=[{preview}]{profs}")
+    print()
+
+
+def _prompt_binding_interactive(role_title: str, default_type: str, providers: Dict[str, Any]) -> str:
+    ready_clis = [k for k, v in providers.items() if v.get("installed")]
+    cli_hint = f"已检测到: {', '.join(ready_clis)}" if ready_clis else "未检测到内置 CLI，可选 custom"
+    options = {"1": "cli_tool", "2": "custom_agent", "3": "prompt_role"}
     default_num = {v: k for k, v in options.items()}.get(default_type, "3")
+    print(f"  请选择 [{role_title}] 的绑定方式:")
+    print(f"    1) cli_tool     - 外部 CLI 工具 ({cli_hint})")
+    print("    2) custom_agent - 宿主已有自定义 Agent")
+    print("    3) prompt_role  - 宿主原生动态子会话 (零外部 CLI 依赖)")
     while True:
         choice = prompt_value("输入编号或模式名", default_num)
         if choice in options:
             return options[choice]
         if choice in BINDING_TYPES:
             return choice
-        print("    无效选择，请输入 1/2/3 或 custom_agent/cli_tool/prompt_role。")
+        print("    无效选择，请输入 1/2/3。")
 
 
-def parse_models_csv(raw: str | None, fallback: list[str]) -> list[str]:
-    """Parse a comma-separated list of model names with fallback."""
-    if not raw:
-        return list(fallback)
-    items = [part.strip() for part in raw.split(",") if part.strip()]
-    return items if items else list(fallback)
+def _prompt_cli_provider_interactive(role_title: str, default_prov: str, providers: Dict[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
+    installed_list = [(k, v) for k, v in providers.items() if v.get("installed")]
+    print(f"  为 [{role_title}] 选择 CLI 工具:")
+    idx_map: Dict[str, str] = {}
+    idx = 1
+    for k, v in installed_list:
+        m_cnt = len(v.get("available_models") or [])
+        print(f"    {idx}) {k:<8} (已安装, {v.get('version')}, {m_cnt} 个可用模型, {v.get('readiness_reason')})")
+        idx_map[str(idx)] = k
+        idx += 1
+    custom_num = str(idx)
+    print(f"    {custom_num}) custom   (只需输入命令名，安装器自动解析 --help 并 15s 冒烟验证)")
+    idx_map[custom_num] = "custom"
+
+    default_num = next((num for num, p in idx_map.items() if p == default_prov), "1")
+    while True:
+        ans = prompt_value("输入编号或工具名", default_num).strip()
+        prov = idx_map.get(ans, ans.lower())
+        if prov == "custom":
+            bin_name = prompt_value("请输入终端可直接运行的命令名 (如 opencode / qwen)", required=True)
+            print(f"    正在探测 '{bin_name}' (--help + 15s 无头冒烟测试)...")
+            probe_res = probe_custom_binary(bin_name)
+            if probe_res.get("ok"):
+                print(f"    冒烟通过! 推断模板: {' '.join(probe_res['invocation_template'])}")
+                return "custom", probe_res
+            print(f"    探测失败: {probe_res.get('error')}")
+            continue
+        if prov in providers or prov in ("claude", "codex", "agy", "gemini"):
+            return prov, None
+        print("    未识别选项，请重新输入。")
 
 
-def build_role_entry(
+def _build_role_entry(
     args: argparse.Namespace,
     role_key: str,
     role_title: str,
     prefix: str,
     default_prompt: str,
-    existing_cfg: Dict[str, Any],
+    readonly: bool,
+    template_cfg: Dict[str, Any],
+    old_cfg: Optional[Dict[str, Any]],
+    providers: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Build a single role entry according to its selected binding_type."""
     cli_type = getattr(args, f"{prefix}_type")
     cli_agent = getattr(args, f"{prefix}_agent")
     cli_preset = getattr(args, f"{prefix}_cli")
@@ -163,7 +266,9 @@ def build_role_entry(
     cli_models = getattr(args, f"{prefix}_models")
     cli_profile = getattr(args, f"{prefix}_profile")
 
-    default_type = str(existing_cfg.get("binding_type", "prompt_role"))
+    old_btype = (old_cfg or {}).get("binding_type")
+    default_btype = str(old_btype or template_cfg.get("binding_type") or "prompt_role")
+
     if args.non_interactive:
         if cli_type:
             binding_type = cli_type
@@ -172,178 +277,155 @@ def build_role_entry(
         elif cli_preset or cli_cmd:
             binding_type = "cli_tool"
         else:
-            binding_type = default_type
+            binding_type = default_btype
     else:
-        print(f"[{role_title} ({role_key})]")
-        binding_type = cli_type or prompt_binding_type(role_title, default_type)
+        print(f"--- [{role_title} ({role_key})]{' [硬只读]' if readonly else ''} ---")
+        binding_type = cli_type or _prompt_binding_interactive(role_title, default_btype, providers)
 
     entry: Dict[str, Any] = {
         "title": role_title,
         "binding_type": binding_type,
+        "enabled": True,
+        "readonly": readonly,
+        "capabilities": list(template_cfg.get("capabilities") or []),
+        "role_contract": default_prompt,
     }
 
-    if binding_type == "custom_agent":
+    custom_probe_res: Optional[Dict[str, Any]] = None
+    if binding_type == "cli_tool":
+        default_prov = str((old_cfg or {}).get("provider") or (old_cfg or {}).get("cli_preset") or ("codex" if role_key == "qa_officer" else "claude"))
         if args.non_interactive:
-            agent_name = cli_agent or ""
-            if not agent_name:
-                raise ValueError(
-                    f"[{role_title}] 使用 custom_agent 模式时必须通过 --{prefix}-agent 指定 Agent 名称。"
-                )
-            model_choice = cli_model or "auto"
-            models_pool = parse_models_csv(cli_models, SUBAGENT_DEFAULT_MODELS)
+            prov = (cli_preset or ("custom" if cli_cmd else default_prov)).lower()
+            if prov == "custom" and cli_cmd:
+                custom_probe_res = probe_custom_binary(cli_cmd)
+                if not custom_probe_res.get("ok"):
+                    raise ValueError(f"[{role_title}] custom CLI '{cli_cmd}' probe failed: {custom_probe_res.get('error')}")
         else:
-            agent_name = cli_agent or prompt_value("自定义 Agent 名称 (agent_name)", required=True)
-            models_raw = cli_models or prompt_value(
-                "可选模型池 (逗号分隔，供筹谋司按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
-            )
-            models_pool = parse_models_csv(models_raw, SUBAGENT_DEFAULT_MODELS)
-            model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
-            )
+            prov, custom_probe_res = _prompt_cli_provider_interactive(role_title, default_prov, providers)
 
+        entry["provider"] = prov
+        entry["cli_preset"] = prov
+        if prov == "claude":
+            entry["slim_bare_mode"] = True if args.non_interactive else (
+                prompt_value("启用默认 --bare 极速省流模式? (yes/no)", "yes").lower() in {"y", "yes", "true", "1"}
+            )
+        if custom_probe_res:
+            entry["base_command"] = custom_probe_res["binary"]
+            entry["invocation_template"] = custom_probe_res["invocation_template"]
+            entry["supports_json_stream"] = custom_probe_res.get("supports_json_stream", False)
+            entry["supports_resume"] = custom_probe_res.get("supports_resume", False)
+            avail = [{"id": "default", "tier": "balanced"}]
+            routing = {"simple": {"model": "default"}, "standard": {"model": "default"}, "complex_plan": {"model": "default"}}
+        else:
+            pinfo = providers.get(prov) or {}
+            avail, routing = _recommend_routing_from_probe(prov, pinfo, role_key, readonly)
+            if cli_models:
+                custom_ids = [x.strip() for x in cli_models.split(",") if x.strip()]
+                avail = [{"id": m, "tier": "balanced", "efforts": pinfo.get("supported_efforts") or []} for m in custom_ids]
+
+        entry["available_models"] = avail
+        entry["default_routing"] = routing
+
+        if prov == "codex":
+            profs = (providers.get("codex") or {}).get("profiles") or []
+            old_prof = str((old_cfg or {}).get("default_profile") or (profs[0] if profs else ""))
+            chosen_prof = cli_profile if cli_profile is not None else (
+                old_prof if args.non_interactive else prompt_value(f"Codex Profile (探测到: {', '.join(profs) or '无'})", old_prof)
+            )
+            if chosen_prof.strip():
+                entry["default_profile"] = chosen_prof.strip()
+
+        if args.non_interactive:
+            model_mode = cli_model or "auto"
+        else:
+            print("    已根据本机探测生成精确基线路由:")
+            for k, v in routing.items():
+                print(f"      {k:<14} -> {v.get('model')} ({v.get('effort', 'default')})")
+            model_mode = cli_model or prompt_value("运行期模型模式 (auto=按基线并支持实战升降档 / 或输入固定模型名)", "auto")
+
+        if model_mode == "auto":
+            entry["selection_mode"] = "auto_with_baseline"
+        else:
+            entry["selection_mode"] = "fixed"
+            entry["fixed_model"] = model_mode
+
+    elif binding_type == "custom_agent":
+        old_agent = str((old_cfg or {}).get("agent_name") or "")
+        agent_name = cli_agent or (old_agent if args.non_interactive else prompt_value("自定义 Agent 名称", old_agent, required=True))
+        if not agent_name:
+            raise ValueError(f"[{role_title}] custom_agent 模式必须指定 agent_name")
         entry["agent_name"] = agent_name
-        entry["selection_mode"] = "auto_by_requirement_officer" if model_choice == "auto" else "fixed"
-        entry["default_model"] = "inherit" if model_choice == "auto" else model_choice
-        entry["parameter_catalog"] = {"models": models_pool}
-        entry["role_contract"] = default_prompt
-
-    elif binding_type == "cli_tool":
-        if args.non_interactive:
-            preset = cli_preset or ("custom" if cli_cmd else "claude")
-            preset_info = CLI_PRESETS.get(preset, CLI_PRESETS["custom"])
-            base_cmd = cli_cmd or preset_info["base_command"]
-            if not base_cmd:
-                raise ValueError(
-                    f"[{role_title}] 使用 cli_tool(custom) 时必须通过 --{prefix}-cmd 指定基础命令。"
-                )
-            catalog = copy.deepcopy(preset_info["default_catalog"])
-            catalog["models"] = parse_models_csv(cli_models, catalog.get("models", []))
-            model_choice = cli_model or "auto"
-        else:
-            preset = cli_preset or prompt_value(
-                "CLI 工具预设 (claude / codex / gemini / custom)", "claude"
-            )
-            if preset not in CLI_PRESETS:
-                print(f"    未识别预设 '{preset}'，将按 custom 处理。")
-                preset = "custom"
-            preset_info = CLI_PRESETS[preset]
-            base_cmd = cli_cmd or prompt_value(
-                "基础执行命令 (base_command)",
-                preset_info["base_command"],
-                required=(preset == "custom" or not preset_info["base_command"]),
-            )
-            catalog = copy.deepcopy(preset_info["default_catalog"])
-            default_models_str = ",".join(catalog.get("models", []))
-            models_raw = cli_models or prompt_value(
-                "可用模型列表 (逗号分隔，供筹谋司按难度选择)", default_models_str
-            )
-            catalog["models"] = parse_models_csv(models_raw, catalog.get("models", []))
-            model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
-            )
-
-        entry["cli_preset"] = preset
-        entry["base_command"] = base_cmd
-        entry["selection_mode"] = "auto_by_requirement_officer" if model_choice == "auto" else "fixed"
-        if model_choice != "auto":
-            entry["fixed_model"] = model_choice
-        if args.non_interactive:
-            profile_choice = (cli_profile or "").strip()
-        else:
-            profile_choice = (
-                cli_profile
-                if cli_profile is not None
-                else prompt_value("轻量 CLI Profile 名称 (可选，如仅 CLI 使用的精简配置，留空默认)", "")
-            ).strip()
-        if profile_choice:
-            entry["default_profile"] = profile_choice
-        entry["parameter_catalog"] = catalog
-        entry["role_contract"] = default_prompt
-
-    elif binding_type == "prompt_role":
-        if args.non_interactive:
-            prompt_file = cli_prompt or default_prompt
-            model_choice = cli_model or "auto"
-            models_pool = parse_models_csv(cli_models, SUBAGENT_DEFAULT_MODELS)
-        else:
-            prompt_file = cli_prompt or prompt_value("角色 Prompt 文件路径", default_prompt)
-            models_raw = cli_models or prompt_value(
-                "可选模型池 (逗号分隔，供筹谋司按难度选择)", ",".join(SUBAGENT_DEFAULT_MODELS)
-            )
-            models_pool = parse_models_csv(models_raw, SUBAGENT_DEFAULT_MODELS)
-            model_choice = cli_model or prompt_value(
-                "默认模型 (输入 auto 由筹谋司按需求难度决断)", "auto"
-            )
-
-        entry["prompt_file"] = prompt_file
-        entry["selection_mode"] = "auto_by_requirement_officer" if model_choice == "auto" else "fixed"
-        entry["default_model"] = "inherit" if model_choice == "auto" else model_choice
-        entry["parameter_catalog"] = {"models": models_pool}
-
+        entry["selection_mode"] = "fixed" if (cli_model and cli_model != "auto") else "auto_with_baseline"
+        entry["default_model"] = "inherit" if (not cli_model or cli_model == "auto") else cli_model
+        entry["available_models"] = copy.deepcopy(SUBAGENT_DEFAULT_MODELS)
+        entry["default_routing"] = copy.deepcopy(template_cfg.get("default_routing") or {})
     else:
-        raise ValueError(f"Unsupported binding_type: {binding_type}")
+        entry["prompt_file"] = cli_prompt or default_prompt
+        entry["selection_mode"] = "fixed" if (cli_model and cli_model != "auto") else "auto_with_baseline"
+        entry["default_model"] = "inherit" if (not cli_model or cli_model == "auto") else cli_model
+        entry["available_models"] = copy.deepcopy(SUBAGENT_DEFAULT_MODELS)
+        entry["default_routing"] = copy.deepcopy(template_cfg.get("default_routing") or {})
 
     if role_key == "requirement_officer":
-        cli_doc_skill = getattr(args, "req_doc_skill", None)
-        if args.non_interactive:
-            doc_skill_raw = cli_doc_skill or ""
-        else:
-            doc_skill_raw = (
-                cli_doc_skill
-                if cli_doc_skill is not None
-                else prompt_value("外挂需求文档输出 Skill 路径 (可选，留空用内置模板)", "")
-            )
-        entry["doc_output_skill"] = (
-            str(Path(doc_skill_raw).expanduser()) if doc_skill_raw.strip() else ""
-        )
+        cli_doc = getattr(args, "req_doc_skill", None)
+        old_doc = str((old_cfg or {}).get("doc_output_skill") or "")
+        raw_doc = cli_doc if cli_doc is not None else (old_doc if args.non_interactive else prompt_value("外挂需求文档 Skill 路径 (可选)", old_doc))
+        entry["doc_output_skill"] = str(Path(raw_doc).expanduser()) if raw_doc.strip() else ""
     elif role_key == "qa_officer":
-        cli_device_skill = getattr(args, "qa_device_skill", None)
-        if args.non_interactive:
-            device_skill_raw = cli_device_skill or ""
-        else:
-            device_skill_raw = (
-                cli_device_skill
-                if cli_device_skill is not None
-                else prompt_value("外挂真机自动化测试 Skill 路径 (可选，留空用内置矩阵)", "")
-            )
-        entry["device_qa_skill"] = (
-            str(Path(device_skill_raw).expanduser()) if device_skill_raw.strip() else ""
-        )
+        cli_qa = getattr(args, "qa_device_skill", None)
+        old_qa = str((old_cfg or {}).get("device_qa_skill") or "")
+        raw_qa = cli_qa if cli_qa is not None else (old_qa if args.non_interactive else prompt_value("外挂真机验收 Skill 路径 (可选)", old_qa))
+        entry["device_qa_skill"] = str(Path(raw_qa).expanduser()) if raw_qa.strip() else ""
 
-    entry["notes"] = ""
+    entry["notes"] = str(template_cfg.get("notes") or "")
     if not args.non_interactive:
         print()
     return entry
 
 
-def build_config(args: argparse.Namespace, base_config: Dict[str, Any]) -> Dict[str, Any]:
-    """Build the final roles.json payload from CLI flags or interactive prompts."""
+def build_config(
+    args: argparse.Namespace,
+    base_config: Dict[str, Any],
+    existing_config: Optional[Dict[str, Any]],
+    providers: Dict[str, Any],
+) -> Dict[str, Any]:
+    if existing_config and args.keep_config:
+        return copy.deepcopy(existing_config)
+
     config = copy.deepcopy(base_config)
-    base_roles = config.get("roles", {})
+    config["schema_version"] = "1.0.0"
+    config["preset"] = "classic_3" if args.preset == "classic" else "standard_5_plus_1"
+    old_roles = (existing_config or {}).get("roles") or {}
+    tmpl_roles = base_config.get("roles") or {}
     new_roles: Dict[str, Any] = {}
 
-    if not args.non_interactive:
-        print("=== requirement-delivery 三角色安装配置 ===")
-        print("每位角色均可独立选择：1) 自定义 Agent  2) 外部 CLI 工具  3) 独立 Prompt 角色")
-        print("默认允许筹谋司在运行时根据需求难度自动为各司选择模型与参数（也可指定固定模型）。\n")
+    for role_key, role_title, prefix, default_prompt, readonly in ROLE_DEFINITIONS_ALL:
+        if args.preset == "classic" and role_key not in CLASSIC_ROLE_KEYS:
+            continue
+        old_cfg = old_roles.get(role_key)
+        tmpl_cfg = tmpl_roles.get(role_key, {})
 
-    for role_key, role_title, prefix, default_prompt in ROLE_DEFINITIONS:
-        existing_cfg = base_roles.get(role_key, {})
-        new_roles[role_key] = build_role_entry(
+        if args.upgrade_keep_existing and isinstance(old_cfg, dict):
+            new_roles[role_key] = _migrate_v03_role(role_key, old_cfg, tmpl_cfg, providers)
+            continue
+
+        new_roles[role_key] = _build_role_entry(
             args=args,
             role_key=role_key,
             role_title=role_title,
             prefix=prefix,
             default_prompt=default_prompt,
-            existing_cfg=existing_cfg,
+            readonly=readonly,
+            template_cfg=tmpl_cfg,
+            old_cfg=old_cfg if isinstance(old_cfg, dict) else None,
+            providers=providers,
         )
 
     config["roles"] = new_roles
     return config
 
 
-def should_ignore(_src: str, names: list[str]) -> set[str]:
-    """Filter out VCS metadata, Python caches, and existing local roles.json during copy."""
+def should_ignore(_src: str, names: List[str]) -> set[str]:
     ignored = {name for name in names if name in {".git", "__pycache__", ".DS_Store"}}
     if "roles.json" in names:
         ignored.add("roles.json")
@@ -351,118 +433,75 @@ def should_ignore(_src: str, names: list[str]) -> set[str]:
 
 
 def copy_skill_bundle(target: Path, force: bool) -> None:
-    """Copy skill files into target directory."""
     if target.exists():
         if not force:
-            raise FileExistsError(
-                f"Target directory already exists: {target}. Use --force to overwrite."
-            )
+            raise FileExistsError(f"Target directory already exists: {target}. Use --force to overwrite.")
         if target.resolve() == SKILL_ROOT.resolve():
             raise ValueError("Refusing to overwrite the source skill directory in place.")
         shutil.rmtree(target)
-
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(SKILL_ROOT, target, ignore=should_ignore)
 
 
 def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str) -> None:
-    """Register CLI flags for one role."""
     group = parser.add_argument_group(f"{role_title} ({prefix}) options")
-    group.add_argument(
-        f"--{prefix}-type",
-        choices=BINDING_TYPES,
-        help=f"Binding type for {role_title}: custom_agent | cli_tool | prompt_role.",
-    )
-    group.add_argument(
-        f"--{prefix}-agent",
-        f"--{prefix}-officer",
-        dest=f"{prefix}_agent",
-        help=f"Custom agent name for {role_title} (when binding_type=custom_agent).",
-    )
-    group.add_argument(
-        f"--{prefix}-cli",
-        choices=tuple(CLI_PRESETS.keys()),
-        help=f"CLI tool preset for {role_title} (when binding_type=cli_tool).",
-    )
-    group.add_argument(
-        f"--{prefix}-cmd",
-        help=f"Base command for {role_title} (when binding_type=cli_tool).",
-    )
-    group.add_argument(
-        f"--{prefix}-prompt",
-        help=f"Prompt file path for {role_title} (when binding_type=prompt_role).",
-    )
-    group.add_argument(
-        f"--{prefix}-model",
-        help=f"Fixed model override for {role_title} (omit or 'auto' for dynamic selection).",
-    )
-    group.add_argument(
-        f"--{prefix}-models",
-        help=f"Comma-separated candidate models for {role_title}'s parameter_catalog.",
-    )
-    group.add_argument(
-        f"--{prefix}-profile",
-        help=f"Optional CLI profile name for {role_title} (when binding_type=cli_tool).",
-    )
+    group.add_argument(f"--{prefix}-type", choices=BINDING_TYPES)
+    group.add_argument(f"--{prefix}-agent", f"--{prefix}-officer", dest=f"{prefix}_agent")
+    group.add_argument(f"--{prefix}-cli", choices=("claude", "codex", "agy", "gemini", "custom"))
+    group.add_argument(f"--{prefix}-cmd", help=f"Binary name or base command for custom CLI ({role_title}).")
+    group.add_argument(f"--{prefix}-prompt")
+    group.add_argument(f"--{prefix}-model")
+    group.add_argument(f"--{prefix}-models")
+    group.add_argument(f"--{prefix}-profile")
     if prefix == "req":
-        group.add_argument(
-            "--req-doc-skill",
-            help="Optional path to an external requirement-doc output SKILL.md for 筹谋司.",
-        )
+        group.add_argument("--req-doc-skill")
     elif prefix == "qa":
-        group.add_argument(
-            "--qa-device-skill",
-            help="Optional path to an external real-device QA SKILL.md for 督察司.",
-        )
+        group.add_argument("--qa-device-skill")
 
 
-def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Parse CLI arguments."""
-    parser = argparse.ArgumentParser(
-        description=(
-            "Install the requirement-delivery skill and bind 筹谋司 / 工造司 / 督察司 "
-            "via custom_agent, cli_tool, or prompt_role with parameter catalogs."
-        )
-    )
-    parser.add_argument(
-        "--target",
-        type=Path,
-        default=DEFAULT_TARGET,
-        help=f"Target skill install directory (default: {DEFAULT_TARGET})",
-    )
-    parser.add_argument(
-        "--non-interactive",
-        action="store_true",
-        help="Skip interactive prompts and use CLI flags or defaults.",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview target directory and generated config/roles.json without writing files.",
-    )
-    parser.add_argument(
-        "--force",
-        action="store_true",
-        help="Overwrite target directory if it already exists.",
-    )
-
-    for _key, title, prefix, _prompt in ROLE_DEFINITIONS:
+def parse_args(argv: List[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Install requirement-delivery v1.0.0 with zero-token environment probing.")
+    parser.add_argument("--target", type=Path, default=DEFAULT_TARGET)
+    parser.add_argument("--preset", choices=("standard", "classic"), default="standard", help="standard (5+1 司) or classic (3 司).")
+    parser.add_argument("--non-interactive", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--keep-config", action="store_true", help="Keep existing target roles.json untouched while upgrading files.")
+    parser.add_argument("--upgrade-keep-existing", action="store_true", help="Migrate existing roles to v1.0.0 and only configure newly added roles.")
+    for _key, title, prefix, _prompt, _ro in ROLE_DEFINITIONS_ALL:
         add_role_args(parser, prefix, title)
-
     return parser.parse_args(argv)
 
 
-def main(argv: list[str]) -> int:
-    """Entry point for skill installation."""
-    args = parse_args(argv)
+def main(argv: List[str] | None = None) -> int:
+    args = parse_args(argv if argv is not None else sys.argv[1:])
     target = args.target.expanduser()
 
     if not args.non_interactive and not args.dry_run:
         target = Path(prompt_value("安装目标目录", str(target))).expanduser()
         print()
 
+    existing_cfg = load_existing_target_config(target)
+    if existing_cfg and not args.non_interactive and not args.keep_config and not args.upgrade_keep_existing:
+        old_ver = existing_cfg.get("schema_version", "unknown")
+        print(f"检测到已有配置 (schema_version={old_ver}): {target / 'config' / 'roles.json'}")
+        print("  1) 全量升级重选 (以旧配置作默认值，完整过一遍 5+1 司与精确模型路由)")
+        print("  2) 增量补选 (继承旧版已选三司，仅补选新增的【绘卷司】【御史司】)")
+        print("  3) 仅更新代码与文档 (保留原 roles.json 不变)")
+        mode = prompt_value("请选择升级方式", "1")
+        if mode == "2":
+            args.upgrade_keep_existing = True
+        elif mode == "3":
+            args.keep_config = True
+        print()
+
+    host = detect_host_environment()
+    providers = probe_all_providers()
+    if not args.non_interactive:
+        _print_probe_summary(providers, host)
+
     base_config = load_base_config()
-    final_config = build_config(args, base_config)
+    final_config = build_config(args, base_config, existing_cfg, providers)
     rendered_json = json.dumps(final_config, ensure_ascii=False, indent=2) + "\n"
 
     if args.dry_run:
@@ -477,14 +516,14 @@ def main(argv: list[str]) -> int:
     roles_output.parent.mkdir(parents=True, exist_ok=True)
     roles_output.write_text(rendered_json, encoding="utf-8")
 
-    print(f"Installed requirement-delivery to: {target}")
-    print(f"Role configuration written to:   {roles_output}")
+    print(f"Installed requirement-delivery v1.0.0 to: {target}")
+    print(f"Role configuration written to:         {roles_output}")
     return 0
 
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main(sys.argv[1:]))
+        raise SystemExit(main())
     except (FileExistsError, FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1)

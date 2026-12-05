@@ -1,0 +1,42 @@
+{
+  "schema_version": "1.0.0",
+  "run_id": "20261205-example-feature",
+  "tasks": [
+    {
+      "task_id": "T-00",
+      "title": "冻结跨端接口契约与错误码",
+      "owner_role": "tech_officer",
+      "repo": "api-server",
+      "depends_on": [],
+      "contract_refs": ["02b-design-tokens.json"],
+      "allowed_paths": [],
+      "verify_cmd": "",
+      "review_required": false,
+      "status": "pending"
+    },
+    {
+      "task_id": "T-01",
+      "title": "实现后端筛选接口与单测",
+      "owner_role": "tech_officer",
+      "repo": "api-server",
+      "depends_on": ["T-00"],
+      "contract_refs": ["02d-interface-contract.md"],
+      "allowed_paths": ["internal/filter/**", "tests/filter/**"],
+      "verify_cmd": "pytest -q tests/filter/test_api.py",
+      "review_required": true,
+      "status": "pending"
+    },
+    {
+      "task_id": "T-02",
+      "title": "实现客户端筛选弹窗 UI 与单测",
+      "owner_role": "tech_officer",
+      "repo": "mobile-client",
+      "depends_on": ["T-00"],
+      "contract_refs": ["02b-design-tokens.json", "02d-interface-contract.md"],
+      "allowed_paths": ["lib/filter/**", "test/filter/**"],
+      "verify_cmd": "flutter test --timeout 60s test/filter/filter_widget_test.dart",
+      "review_required": true,
+      "status": "pending"
+    }
+  ]
+}

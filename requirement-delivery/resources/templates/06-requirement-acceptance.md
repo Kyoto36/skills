@@ -1,6 +1,6 @@
-# 06 需求功能验收报告
+# 06 需求功能与视觉验收报告
 
-- **Run ID**: `<run_id>` | **筹谋司**: `<requirement_officer>` | **验收轮次**: `1`
+- **Run ID**: `<run_id>` | **筹谋司**: `<requirement_officer>` | **绘卷司** *(如有 UI)*: `<design_officer_or_na>`
 - **验收结论**: `PASS` / `FAIL` / `ESCALATED`
 
 ## 1. 验收标准 (AC) 逐条核验
@@ -9,10 +9,11 @@
 | :--- | :--- | :--- | :--- | :--- |
 | AC-01 | | | | PASS / FAIL |
 
-## 2. 业务闭环与真机 / Figma 还原核对
+## 2. 业务闭环与视觉还原走查（06b Design QA）
 
 - **业务场景闭环**:
-- **视觉与交互还原度（对照 Figma / 真机实测）**:
+- **设计还原度**（对照 `design-preview/` / `02b-design-tokens.json` / Figma 与 `evidence/` 真机截图；含六态与多语言长文案检查）:
+- **Demo / 业务文档同步状态**（如有中途微调，确认已先改 Demo 并重新生成干净业务文档）:
 
 ## 3. 发现偏差与路由（FAIL 时必填）
 
@@ -26,6 +27,6 @@
 - **待用户终验确认后执行的收尾动作**:
   - [ ] 逐仓执行 `git commit`（列出仓库、目标分支与提交范围：`<repo -> branch: files>`）
   - [ ] **Layer 1 清理隔离工作区**：移除全部新建 `git worktree`、临时隔离分支及隔离根目录（`<isolated_root_or_none>`）
-  - [ ] **Layer 2 清理外部临时文件**：删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/`、prompt/截图/构建副本（列出实际路径：`<paths_or_none>`）
-  - [ ] **Layer 3 清理过程性文档**：删除 `<run_dir>/` 内的过程文件（`01-delivery-brief.md`、`02`–`06` 及 `prompts/`、`logs/`、`screenshots/` 等临时子目录）
-  - [ ] **保留归档并解锁会话**：保留最终业务需求文档/Demo（`<kept_docs>`），并将 `meta.json` 标记为 `current_stage: "completed"`
+  - [ ] **Layer 2 清理外部临时文件**：删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等路径（`<paths_or_none>`）
+  - [ ] **Layer 3 清理过程性文档**：删除 `<run_dir>/` 下过程文件（`01-delivery-brief.md`、`02`–`06`、`04r`、`task-graph.json` 及 `_tmp/`）
+  - [ ] **保留归档并解锁会话**：保留最终业务文档/原型（`<kept_docs>`）、`evidence/`、`meta.json` (`completed`) 与 `dispatch-history.jsonl`
