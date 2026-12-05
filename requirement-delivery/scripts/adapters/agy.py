@@ -11,6 +11,23 @@ from typing import Any, Dict, List, Optional, Tuple
 from .base import BaseCLIAdapter, ProbeResult, run_probe_cmd
 
 
+def _classify_agy_model(mid: str) -> Tuple[str, Optional[Dict[str, float]]]:
+    low = mid.lower()
+    if "hydrogen" in low:
+        return "fast", {"input": 1.5, "output": 7.5, "cache_read": 0.075}
+    if "neon" in low:
+        return "balanced", {"input": 3.0, "output": 15.0, "cache_read": 0.15}
+    if "carbon" in low:
+        return "flagship", {"input": 4.0, "output": 20.0, "cache_read": 0.20}
+    if "sonnet" in low:
+        return "balanced", {"input": 2.0, "output": 10.0, "cache_read": 0.10}
+    if "opus" in low:
+        return "flagship", {"input": 4.0, "output": 20.0, "cache_read": 0.20}
+    if "orchestrator-neon" in low:
+        return "flagship", None
+    return "balanced", None
+
+
 def _parse_agy_models(bin_path: str) -> List[Dict[str, Any]]:
     rc, out, err = run_probe_cmd([bin_path, "models"], timeout=8.0)
     if rc != 0:
@@ -25,14 +42,17 @@ def _parse_agy_models(bin_path: str) -> List[Dict[str, Any]]:
         label = parts[1].strip() if len(parts) > 1 else mid
         if not mid or " " in mid:
             continue
-        tier = "flagship" if ("neon" in mid or "opus" in mid) else ("fast" if "hydrogen" in mid else "balanced")
-        models.append({
+        tier, pricing = _classify_agy_model(mid)
+        entry: Dict[str, Any] = {
             "id": mid,
             "display_name": label,
             "tier": tier,
             "source": "agy models",
             "efforts": ["low", "medium", "high", "xhigh", "max"],
-        })
+        }
+        if pricing:
+            entry["pricing_usd_per_1m"] = pricing
+        models.append(entry)
     return models
 
 

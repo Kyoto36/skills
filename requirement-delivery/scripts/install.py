@@ -98,8 +98,20 @@ def _recommend_routing_from_probe(
                     return str(m["id"])
         return str(probe_info.get("default_model") or models[0]["id"])
 
-    fast_m = _pick(("fast", "balanced"))
-    bal_m = _pick(("balanced", "flagship"))
+    def _pick_agy_balanced() -> str:
+        for pref in ("gemini-4-neon-medium", "gemini-4-carbon-medium", "claude-sonnet-5-5-medium"):
+            if any(m.get("id") == pref for m in models):
+                return pref
+        return _pick(("balanced", "fast"))
+
+    def _pick_agy_fast() -> str:
+        for pref in ("gemini-4-hydrogen-medium", "gemini-4-hydrogen-low"):
+            if any(m.get("id") == pref for m in models):
+                return pref
+        return _pick(("fast", "balanced"))
+
+    fast_m = _pick_agy_fast() if provider == "agy" else _pick(("fast", "balanced"))
+    bal_m = _pick_agy_balanced() if provider == "agy" else _pick(("balanced", "flagship"))
     flag_m = _pick(("flagship", "balanced"))
 
     efforts = set(probe_info.get("supported_efforts") or [])
@@ -111,24 +123,26 @@ def _recommend_routing_from_probe(
             d["effort"] = eff if eff in efforts else ("high" if "high" in efforts else sorted(efforts)[0])
         return d
 
+    # Cost-conscious defaults: avoid putting expensive flagship models (gpt-6.2-astra / gemini-4-carbon / opus)
+    # on routine tiers; keep them in available_models for runtime escalation when truly needed.
     if readonly or role_key == "review_officer":
         routing = {
             "simple": _node(fast_m, "low"),
             "standard": _node(bal_m, "medium"),
-            "complex_plan": _node(flag_m, "high"),
+            "complex_plan": _node(bal_m, "high"),
         }
     elif role_key == "qa_officer":
         routing = {
-            "simple": _node(bal_m, "low"),
+            "simple": _node(fast_m, "low"),
             "standard": _node(bal_m, "medium"),
-            "complex_plan": _node(flag_m, "high"),
+            "complex_plan": _node(bal_m, "high"),
             "rework_polish": _node(bal_m, "medium"),
         }
     elif role_key == "design_officer":
         routing = {
-            "simple": _node(bal_m, "medium"),
-            "standard": _node(flag_m, "medium"),
-            "complex_plan": _node(flag_m, "high"),
+            "simple": _node(fast_m, "medium"),
+            "standard": _node(bal_m, "medium"),
+            "complex_plan": _node(bal_m, "high"),
         }
     else:
         routing = {

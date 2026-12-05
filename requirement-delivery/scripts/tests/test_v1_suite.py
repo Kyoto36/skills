@@ -336,6 +336,10 @@ class WatcherAndInstallTests(unittest.TestCase):
             self.assertTrue(migrated["roles"]["review_officer"]["readonly"])
             self.assertTrue(migrated["roles"]["tech_officer"]["slim_bare_mode"])
             self.assertEqual(migrated["roles"]["design_officer"]["provider"], "agy")
+            # Ensure cost-conscious baseline routing avoids expensive flagship models by default
+            self.assertNotIn("carbon", migrated["roles"]["design_officer"]["default_routing"]["standard"]["model"])
+            self.assertNotIn("astra", migrated["roles"]["qa_officer"]["default_routing"]["standard"]["model"])
+            self.assertNotIn("opus", migrated["roles"]["review_officer"]["default_routing"]["complex_plan"]["model"])
 
 
 if __name__ == "__main__":

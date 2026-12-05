@@ -72,6 +72,18 @@ def _read_codex_config_defaults() -> Tuple[Optional[str], Optional[str], List[st
     return default_model, default_effort, profiles
 
 
+def _classify_codex_model(slug: str, desc: str) -> Tuple[str, Optional[Dict[str, float]]]:
+    low = slug.lower()
+    dlow = desc.lower()
+    if "luna" in low or "easier" in dlow or "simpler" in dlow:
+        return "fast", None
+    if "astra" in low or "most capable" in dlow:
+        return "flagship", {"input": 8.0, "output": 40.0, "cache_read": 0.40}
+    if "sol" in low or "everyday" in dlow or "terra" in low:
+        return "balanced", {"input": 2.0, "output": 10.0, "cache_read": 0.10}
+    return "balanced", None
+
+
 def _read_codex_models_cache() -> List[Dict[str, Any]]:
     cache_path = codex_home() / "models_cache.json"
     if not cache_path.is_file():
@@ -95,12 +107,18 @@ def _read_codex_models_cache() -> List[Dict[str, Any]]:
             elif isinstance(lv, str):
                 efforts.append(lv)
         vis = str(item.get("visibility") or "list")
-        results.append({
+        desc = str(item.get("description") or "")
+        tier, pricing = _classify_codex_model(slug, desc)
+        entry: Dict[str, Any] = {
             "id": slug,
+            "tier": tier,
             "visibility": vis,
             "efforts": efforts or ["low", "medium", "high", "xhigh"],
             "source": "models_cache.json",
-        })
+        }
+        if pricing:
+            entry["pricing_usd_per_1m"] = pricing
+        results.append(entry)
     return results
 
 

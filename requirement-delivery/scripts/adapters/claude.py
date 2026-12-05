@@ -114,13 +114,24 @@ class ClaudeAdapter(BaseCLIAdapter):
         # Combine exact observed models + stable aliases if none observed yet
         available_models: List[Dict[str, Any]] = []
         seen_ids = set()
+        price_by_tier = {
+            "fast": None,
+            "balanced": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
+            "flagship": {"input": 4.0, "output": 20.0, "cache_read": 0.20},
+        }
         for mid in observed_models:
             tier = "flagship" if "opus" in mid else ("fast" if "haiku" in mid else "balanced")
-            available_models.append({"id": mid, "tier": tier, "source": "local_history", "efforts": efforts})
+            entry: Dict[str, Any] = {"id": mid, "tier": tier, "source": "local_history", "efforts": efforts}
+            if price_by_tier.get(tier):
+                entry["pricing_usd_per_1m"] = price_by_tier[tier]
+            available_models.append(entry)
             seen_ids.add(mid)
         for alias, tier in (("sonnet", "balanced"), ("opus", "flagship"), ("haiku", "fast")):
             if not any(alias in x for x in seen_ids):
-                available_models.append({"id": alias, "tier": tier, "source": "alias_fallback", "efforts": efforts})
+                entry = {"id": alias, "tier": tier, "source": "alias_fallback", "efforts": efforts}
+                if price_by_tier.get(tier):
+                    entry["pricing_usd_per_1m"] = price_by_tier[tier]
+                available_models.append(entry)
 
         # Determine readiness
         oauth_creds = (_claude_dir() / ".credentials.json").is_file()
