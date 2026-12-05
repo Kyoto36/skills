@@ -1,7 +1,7 @@
 ---
 name: requirement-delivery
 description: >-
-  【三司会审 v1.0.0】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
+  【三司会审 v1.1.0】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
   for normal coding, feature requests, doc reading, or Figma tasks. Activate ONLY
   when the user explicitly says 「三司会审」, 「三官会审」, `requirement-delivery`,
   or the 筹谋司/绘卷司/工造司/御史司/督察司 workflow, OR automatically continue
@@ -10,21 +10,21 @@ description: >-
   Artifacts (or when resuming a `paused` run).
 ---
 
-# 三司会审 (`requirement-delivery` v1.0.0)
+# 三司会审 (`requirement-delivery` v1.1.0)
 
 > **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until the applicable final gate sets `meta.json` `completed` or user cancels (`aborted`).
 
 Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for `bugfix`/`feature_lite`):
 **【枢密司】** (`orchestrator`, host PMO/DAG/fences) · **【筹谋司】** (`requirement_officer`) · **【绘卷司】** (`design_officer`, autonomous design & Design QA) · **【工造司】** (`tech_officer`) · **【御史司】** (`review_officer`, strict `readonly=true` pre-QA Diff gate) · **【督察司】** (`qa_officer`).
 
-> **对外称谓与显式亮牌**：播报、`update_steps`、`update_focus` 与产物必须显式署名 **`【枢密司】`**、**`【筹谋司】`**、**`【绘卷司】`**、**`【工造司】`**、**`【御史司】`**、**`【督察司】`**；派发外部官署时必须亮明实际生效的**精确模型全名 + 思考等级**（严禁仅报模糊别名）。
+> **对外称谓与显式亮牌**：播报、宿主任务清单/进度更新与产物必须显式署名 **`【枢密司】`**、**`【筹谋司】`**、**`【绘卷司】`**、**`【工造司】`**、**`【御史司】`**、**`【督察司】`**；派发外部官署时必须亮明实际生效的**精确模型全名 + 思考等级**（严禁仅报模糊别名）。
 
 ## 0. Iron Laws
 
 1. **Sticky Lock**: Before any follow-up turn, check `<artifact_dir>/requirement-delivery/*/meta.json`. While `current_stage` is active (not `completed`/`aborted`/`paused`), route via [workflow-state-machine.md](./references/workflow-state-machine.md) — never let orchestrator/筹谋司 edit code or skip 御史司/督察司.
 2. **Dual-Runtime Discipline & Minimal Context**:
    - **Never run raw `claude -p`, `codex exec`, or `agy -p` directly**; for `cli_tool` roles, ALWAYS invoke `python3 <skill_dir>/scripts/dispatch_officer.py` paired with 1 instance of `watch_milestone.py --run-dir "<run_dir>"` per [cli-runtime.md](./references/cli-runtime.md). Never poll with `schedule`.
-   - For `custom_agent`/`prompt_role`, use native subagents per [session-runtime.md](./references/session-runtime.md) (set `EnableWriteTools=False` for readonly roles, monitor `transcript.jsonl` `cache_read_tokens >= 160K`, run post-turn `git status` across `readonly_deps`).
+   - For `custom_agent`/`prompt_role`, use whatever subagent mechanism THIS host actually provides per [session-runtime.md](./references/session-runtime.md) (never invent API names; in Claude Code that is the `Agent` tool plus `SendMessage`). Strip write tools from readonly roles at the host layer, watch the host transcript's last-step `cache_read_input_tokens >= 160K`, and run the post-turn audit with `workspace_audit.py` across `readonly_deps` (plain `git status` cannot see a commit).
    - **Officer Minimal Context & Fixed Prefix**: Never let officers read `SKILL.md` or workflow docs; place `roles/*.md` + `01-delivery-brief.md` first and put Task/Diff/Target Lines at the very end to maximize Prefix Cache.
    - **Heavy-Cycle Relay (Not Blind Message Counting)**: Light clarifications (`0` weight) do not consume session budget; after **`3` heavy cycles** (or CLI `4M` / subagent `160K` cache thresholds), relay at a steady checkpoint with a 3-part handoff **including falsified paths (negative knowledge)**.
 3. **Path Fence, `readonly_deps` & No Auto-Commit**: Serialize writes to the same repository in the current checkout. Use isolated shards only when the user explicitly requests worktrees. Keep repos uncommitted through Stage 6; commit only after Gate 4 approval.

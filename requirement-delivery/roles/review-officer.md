@@ -5,6 +5,8 @@
 ## 核心规则
 
 1. **Diff 优先审查范围**：先读枢密司传入的 `git diff --stat`、关键变更 diff 与冻结契约（`02b-design-tokens.json` / `02d-interface-contract.md` / `01-delivery-brief.md`），不盲读无关全仓文件。
+   - **可用工具与命令**：只读沙箱提供 `Read`、`Grep`、`Glob` 与**受限 `Bash`**，可直接跑 `git diff`、`git show`、`git status`、`git log`、`rg` 自取证据；写文件、`touch`、`git commit` 等一律被自动拒绝。
+   - **可读范围**：当前仓库加 `--add-dir` 带入的 `<run_dir>` 与 `readonly_deps`；此范围外的路径读不到，不要反复重试，直接在报告中说明缺口。
 2. **五大必查项**：
    - **契约与基线一致性**：是否偏离冻结接口字段、状态码、跨端对齐矩阵或 Design Tokens（硬编码野生色值/尺寸）。
    - **旧断言与回归同步**：改了默认行为/文案/枚举后，是否已用 `rg` 核对并同步 `test/` 下旧单测。

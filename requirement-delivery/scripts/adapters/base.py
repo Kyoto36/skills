@@ -106,6 +106,10 @@ class BaseCLIAdapter:
     ) -> Tuple[List[str], Dict[str, Any]]:
         raise NotImplementedError
 
+    def build_env(self, base_env: Dict[str, str], *, readonly: bool = False) -> Dict[str, str]:
+        """Environment for the child process; by default the dispatcher's own."""
+        return dict(base_env)
+
     def extract_activity(self, raw_line: str) -> Tuple[List[str], Optional[str], Optional[str]]:
         """Return (milestones, human_action, repeated_cmd_key) from a raw log line."""
         line = raw_line.strip()

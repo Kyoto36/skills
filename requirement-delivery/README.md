@@ -1,4 +1,4 @@
-# 三司会审 (`requirement-delivery` v1.0.0)
+# 三司会审 (`requirement-delivery` v1.1.0)
 
 多角色、双模运行时（外部 CLI 与宿主原生子会话全打通）工程级研发交付 Skill：**核心 5+1 司**协同（**枢密司总控 × 筹谋司 × 绘卷司 × 工造司 × 御史司 × 督察司**），支持零 Token 环境自省探测、精确模型全名透明选型与实战动态升降档、自主出高保真交互设计稿、任务级 DAG 与路径围栏、硬只读前置 Diff 审校、官方三端真机验收及终验提交三层清理。
 
@@ -35,12 +35,27 @@
 - **重装升级三模式**：检测到目标目录已有旧 `roles.json` 时，自动提供：① **全量升级重选**（旧配置作预填默认值，补齐 5+1 司与精确模型路由）；② **增量补选**（`--upgrade-keep-existing`，自动迁移旧三司并仅配置新增司）；③ **仅更新脚本文档**（`--keep-config`）。
 - **自定义 CLI 免手写模板**：选择 `custom` 后只需提供命令名（如 `opencode`），安装器自动解析 `--help` 并执行 15 秒空目录无头冒烟，通过即固化为可复用配置。
 
+## `v1.1.0` 修复（基于 `claude` 2.1.332 实测校准）
+
+本轮逐条实测了 Claude CLI 的真实行为，修掉按文档推断导致的失效护栏：
+
+- **御史司能真正审 Diff**：`--restricted` 会连 `Bash` 一起剥离，导致只读审查官跑不了 `git diff`。现改为 `--tools Read,Grep,Glob,Bash` + 只读命令白名单（`git diff/show/status/log`、`rg`），并把 `readonly_deps` 随 `--add-dir` 带入；写文件与 `git commit` 仍被自动拒绝。
+- **仓库规则真正送达**：`--bare` 不读 `CLAUDE.md`，两种模式都不读 `AGENTS.md`；现由 `--append-system-prompt-file` 显式注入当前仓库的规则文件。
+- **嵌套调用不再「未登录」**：宿主注入的 `CLAUDECODE` / `CLAUDE_CODE_*` 会让子进程鉴权失败；派发器统一清洗，并把 Token 导出为真实环境变量（`--bare` 不认 `--settings` 的 `env` 块）。
+- **不再误带用户 Hook**：除非配置了 `apiKeyHelper`，否则不再传入用户 `settings.json`（整份传入会把全部 Hook 重新激活，只读模式尤甚）。
+- **偷跑提交拦得住**：旧审计只比对脏文件，官署 `commit` 后工作区变干净反而「审计通过」。快照新增 `HEAD` / 当前分支 / `refs/stash`，越权提交记为 `git_state_mutated` 并以非零码拦截。
+- **`git` 禁令补洞**：`Bash(git commit *)` 式规则可被 `git -C`、`git -c` 绕过，现对 17 个写动词全部补齐通配形式。
+- **静默拦截可见**：`--permission-prompts none` 下被拒的工具调用会记入派发结果 `permission_denials`。
+- **Prompt 走 stdin**：避免大 Diff handoff 触顶 `ARG_MAX`，也不再在 `ps` 中泄露。
+- **工具集如实告知**：`--bare` 工具集被钉死为 `Bash,Edit,Read`（`--tools` 只能收窄），角色卡据此说明用 `cat >` 建文件、用 `rg` 搜索；标准模式则裁掉 `Task/Cron*/Workflow` 等无关工具。
+- **其他**：模型探测按最近使用而非字母序、补齐 `xhigh`/`max` 思考档、移除未经核实的写死单价；Stage 0 只扫本次涉及的仓库；子会话文档改为「先认宿主能力再找接口名」，并给出 Claude Code 的实际对应。
+
 ## `v1.0.0` 核心升级特性
 
 - **双模统一运行时内核**：彻底剥离“CLI 默认化”硬编码，将通用调度契约（[role-dispatch.md](./references/role-dispatch.md)）与 [cli-runtime.md](./references/cli-runtime.md) / [session-runtime.md](./references/session-runtime.md) 解耦；CLI（`claude`/`codex`/`agy`/`gemini`/`custom`）、宿主原生子会话与混合部署均享同等级观测与护栏。
 - **精确模型透明化 & 动态升降档**：通过 [probe_env.py](./scripts/probe_env.py) 零 Token 捞出本机真实模型 ID（如 `claude-opus-5-5`、`gpt-6.2-sol`、`gemini-4-neon-high`），在 `roles.json` 配置 `default_routing` 基线，运行期支持按实战返工/收尾自动升降档并在 Gate 1 与历史记录显式亮牌。
 - **准 · 快 · 省工程防线**：
-  - Claude 后台默认 `--bare`（省 87.8% 冷启动并跳过桌面 Hook），御史司硬封 `--restricted` / `read-only` / `EnableWriteTools=False`；
+  - Claude 后台默认 `--bare`（跳过 Hook/LSP/插件，工具集为 `Bash,Edit,Read`），御史司硬封 `--restricted` + 只读工具白名单（Codex `read-only`；原生子会话则在宿主层剥夺写工具）；
   - [dispatch_officer.py](./scripts/dispatch_officer.py) 收尾自动校验主仓 + `readonly_deps` 依赖仓污染与 `allowed_paths` 白名单，支持同仓 `--isolate-shard` Worktree 分片；
   - [watch_milestone.py](./scripts/watch_milestone.py) 全适配流式监听 + `loop_warning` 死循环预警 + `busy_building` 编译子进程树防误报；
   - 统一「重周期计次 + 稳态点三段式负向知识接力」替换机械消息计数熔断。

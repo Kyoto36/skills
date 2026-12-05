@@ -1,4 +1,4 @@
-# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.0.0`)
+# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.1.0`)
 
 本文件为 **全流程阶段状态机、工作区多仓隔离与围栏、执行期风险上报、快车道、会话粘性与三层清理** 的唯一权威（SSOT）。
 
@@ -20,7 +20,7 @@
 ## 2. 工作区供应、只读依赖防污染与风险上报（SSOT）
 
 1. **多仓拓扑、脏基线与隔离分片**：
-   - 先跳过 `node_modules`、`build`、`.dart_tool` 扫全部 Git 仓。已有未提交改动必须先上报用户；原位继续则记录 `meta.json.workspace.baseline_dirty_files`，按派发前后的文件内容和索引状态校验，启动时已脏的文件也在核对范围内。
+   - **只扫本次任务实际涉及的仓库**：以用户指定或 `meta.json.workspace.repos` 登记的仓库为准逐仓执行，工作区根目录下的其他目录一律不扫、不列举、不检索（部分工作区的 `AGENTS.md` 明令禁止越界扫描）；仓内跳过 `node_modules`、`build`、`.dart_tool`。已有未提交改动必须先上报用户；原位继续则记录 `meta.json.workspace.baseline_dirty_files`，按派发前后的文件内容和索引状态校验，启动时已脏的文件也在核对范围内。
    - 同仓写入默认在当前分支串行。用户明确要求 worktree 后，才在指定仓库使用独立分片；重试复用已登记的同仓分片。
 2. **依赖仓防污染与路径白名单**：`readonly_deps` 在调度结束（CLI 自动 / 会话由枢密跑 `git status`）必检；任何新增修改均属违规拦截。
 3. **依赖工具与在线真机探测**：Stage 0 执行 `python3 <skill_dir>/scripts/probe_env.py --devices [--extra-tools ...]` 并写入 `meta.json`。缺工具时先问用户是否安装，不静默长期降级。

@@ -1,4 +1,4 @@
-# CLI Runtime Guide (`v1.0.0` · 按需加载)
+# CLI Runtime Guide (`v1.1.0` · 按需加载)
 
 仅当 `config/roles.json` 中存在 `binding_type == "cli_tool"` 的角色时由主控加载。**严禁手拼裸 `claude -p`、`codex exec` 或 `agy -p` 命令**，也严禁用 `schedule` 定时轮询。
 
@@ -6,7 +6,7 @@
 
 | Provider | 默认加速与省流策略 | 只读角色 (`readonly=true`) 硬隔离 | 关键实测语法与坑点 |
 | :--- | :--- | :--- | :--- |
-| **`claude`** | 存在 API Token 时默认开启 `--bare --settings ~/.claude/settings.json --system-prompt-snapshot on`（实测冷启动降 **87.8%** 并跳过桌面 Hook）；OAuth 机自动回退 `--safe-mode` | `--restricted --permission-prompts none --disallowedTools Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree`（剥离 `Bash/Edit/Write`） | 禁传 `--no-session-persistence`（`stream-json` 挂起 Bug）；收尾提取 `modelUsage.canonicalModel` 核验真实计费模型 |
+| **`claude`** | 有 Token 时 `--bare --system-prompt-snapshot on`（跳过 Hook/LSP/插件；**工具集被钉死为 `Bash,Edit,Read`，`--tools` 只能收窄不能扩展**，故无 `Write/Grep/Glob`，新建文件用 `cat > <path> <<'EOF'`、搜索用 `rg`）；无 Token 回退标准模式并用 `--tools Bash,Edit,Read,Write,Grep,Glob` 裁掉 `Task/Cron*/Workflow` 等无关工具 | `--restricted --permission-prompts none --tools Read,Grep,Glob,Bash` + 只读 `--allowedTools`（`git diff/show/status/log`、`rg`）+ `--disallowedTools Edit,Write,...`；`readonly_deps` 必须随 `--add-dir` 带入，否则读不到 | 实测 2.1.332：① `--bare` 鉴权**只认真实环境变量或 `apiKeyHelper`**，`--settings` 的 `env` 块无效，故由派发器导出 Token；② 宿主注入的 `CLAUDECODE`/`CLAUDE_CODE_*` 会让子进程报 `Not logged in`，派发器统一清洗；③ `--bare` 不读 `CLAUDE.md`，两种模式都不读 `AGENTS.md`，由 `--append-system-prompt-file` 显式注入；④ `Bash(git commit *)` 式禁令可被 `git -C`/`git -c` 绕过，须用通配前缀全覆盖；⑤ Prompt 走 stdin（避免 ARG_MAX 与 `ps` 泄露）；⑥ 禁传 `--no-session-persistence`（`stream-json` 挂起 Bug）；⑦ 收尾读 `modelUsage.canonicalModel` 与 `permission_denials` |
 | **`codex`** | 新建和续跑都选用本轮明确的 workspace、sandbox、profile 与模型 | 只读使用 `-s read-only`；只读依赖和设备测试 skill 仅作为读取输入 | `-C`、`-s`、`-p`、额外可写目录置于 `exec` 后、`resume` 前。续跑核对本次记录的角色、scope、工作区及可写目录。找不到指定 profile 时停止派发。无法核实旧线程时重新派发；曾使用全权限的线程须显式选择本轮沙箱。 |
 | **`agy`** | `--output-format stream-json --disable-slash-commands`；通过 `agy models` 秒级获取全量精确模型 | `--mode plan --sandbox` | **`-p` 必须写作 `-p=<prompt>`**（`-p <prompt>` 会误吃掉后续 Flag 报 `rc=2`） |
 | **`custom`** | 安装期通过 `--help` + 15s 空目录冒烟固化 `invocation_template` | 提示并靠收尾 `git status` 审计兜底 | 缺失 JSON 流时按进程退出唤醒并捕获 stdout 至 `<tag>.last.md` |
@@ -14,7 +14,7 @@
 ## 2. 统一派发、Path Fence、Worktree 分片与零 Token 监听
 
 ```bash
-# 1. 派发 1~N 路外部 CLI（WaitMsBeforeAsync=500）
+# 1. 派发 1~N 路外部 CLI（后台并发启动，不阻塞主控）
 python3 <skill_dir>/scripts/dispatch_officer.py \
   --role <role_id> --tag <tag> --scope <scope> --tier <simple|standard|complex_plan|complex_impl|rework_polish> \
   [--cycle-kind <heavy|light>] [--task-id <T-01>] [--allowed-paths "lib/foo/**,test/foo/**"] [--isolate-shard] \
@@ -25,7 +25,8 @@ python3 <skill_dir>/scripts/dispatch_officer.py \
 python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"
 ```
 
-- **双防线收尾审计**：`dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容与 Git 索引变化；若 `readonly_deps` 被改、`readonly` 角色改了文件、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。
+- **双防线收尾审计**：`dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容、Git 索引，**以及 `HEAD` / 当前分支 / `refs/stash`**；若 `readonly_deps` 被改、`readonly` 角色改了文件、官署偷跑提交或切分支（`git_state_mutated`）、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。**提交留在 Gate 4 由用户授权，官署一律不提交。**
+- **静默拦截可见化**：`--permission-prompts none` 下被拒的工具调用不会报错，派发结果的 `permission_denials` 会列出被拦的工具与命令；看到非预期条目（如御史司想跑 `git diff` 被拦）说明参数配错，别把它当成干净通过。
 - **同仓并发分片隔离**：默认在原仓串行写入。仅用户明确要求 worktree 时可加 `--isolate-shard`，在 `<run_dir>/_tmp/shards/<tag>` 建独立 `git worktree`，防 Gradle/Xcode/锁文件踩踏；经御史司微门禁后再合并。
 - **Watcher 智能预警与防误报**：`watch_milestone.py` 自动合并 1.8s 并发窗口唤醒主控，支持重复命令死循环预警（`loop_warning`）、步数膨胀告警（`bloat_warning`），并在 300s 静默前检查编译子进程树（有活跃 `gradle`/`xcodebuild`/`flutter`/`hvigor` 时报 `busy_building` 而非误报假死）。
 - **收尾事件**：watcher 按派发 ID 发出一次 `officer_finished` / `officer_failed`。审计结束后才发布最终状态。分别读取 `process_exit_code`、`audit_status`、Codex 的 `turn_status` 和角色的 `business_verdict`。验收角色在最终回复独立一行写 `[VERDICT] PASS`、`FAIL`、`ESCALATED` 或 `CHANGES_REQUESTED`（均带 `[VERDICT] ` 前缀）。缺结论时由主控核对完整验收报告。

@@ -1,4 +1,4 @@
-# Scenario Routing Profiles (`v1.0.0`), `paused` & Phased Delivery
+# Scenario Routing Profiles (`v1.1.0`), `paused` & Phased Delivery
 
 Stage 0 先判定 `scenario_type` 自动拼装激活官署与门禁链路；运行期可叠加 `paused` 与分 `phases` 交付。
 

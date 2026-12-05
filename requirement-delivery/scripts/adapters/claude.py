@@ -12,13 +12,41 @@ from typing import Any, Dict, List, Optional, Tuple
 from .base import BaseCLIAdapter, ProbeResult, run_probe_cmd
 
 
-DEFAULT_GIT_DISALLOWED = (
-    "Bash(git commit *),Bash(git push *),Bash(git stash),"
-    "Bash(git stash push *),Bash(git stash save *),Bash(git stash pop *),Bash(git stash drop *),"
-    "Bash(git reset *),Bash(git checkout -- *),Bash(git restore *),Bash(git clean -f*)"
+# Verified on claude 2.1.332: a plain `Bash(git commit *)` list is bypassed by
+# `git -C <dir> commit` and `git -c k=v commit`, so every write verb also gets
+# wildcard forms covering global options placed before it.
+_GIT_WRITE_VERBS = (
+    "commit", "push", "stash", "reset", "checkout", "restore", "switch", "clean",
+    "rebase", "merge", "cherry-pick", "revert", "branch", "worktree", "tag", "am", "apply",
+)
+DEFAULT_GIT_DISALLOWED = ",".join(
+    f"Bash(git {infix}{verb}*)" for verb in _GIT_WRITE_VERBS for infix in ("", "* ", "* * ", "*")
 )
 
 READONLY_DISALLOWED = "Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree"
+# `--restricted` removes Bash outright, which leaves a reviewer unable to run `git diff`.
+# Naming the tools brings Bash back; the allow-list keeps it to read-only inspection.
+READONLY_TOOLS = "Read,Grep,Glob,Bash"
+READONLY_ALLOWED_TOOLS = (
+    "Bash(git diff *),Bash(git diff),Bash(git show *),Bash(git status *),Bash(git status),"
+    "Bash(git log *),Bash(git ls-files *),Bash(rg *),Bash(sed -n *),Bash(wc *)"
+)
+# Standard (non-bare) mode otherwise exposes Task/Cron*/Workflow/DesignSync and friends.
+STANDARD_TOOLS = "Bash,Edit,Read,Write,Grep,Glob"
+# `--bare` pins the tool set to exactly these; `--tools` can narrow it but never widen it.
+BARE_TOOLSET = ("Bash", "Edit", "Read")
+# Host-injected variables that make a nested `claude` pick the wrong provider or auth.
+HOST_ENV_PREFIXES = ("CLAUDE_CODE_",)
+HOST_ENV_EXACT = ("CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_PID", "CLAUDE_AGENT_SDK_VERSION",
+                  "CLAUDE_AGENT_SDK_MCP_NO_PREFIX", "CLAUDE_CHROME_CLASSIFIER_FLOOR")
+# Genuine provider switches survive the scrub when the user really set them.
+HOST_ENV_KEEP = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+# `--bare` reads auth only from real environment variables (or apiKeyHelper), never
+# from a `--settings` env block, so the dispatcher must export these itself.
+AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL",
+                 "ANTHROPIC_CUSTOM_HEADERS")
+# `--bare` skips CLAUDE.md auto-discovery and never reads AGENTS.md in any mode.
+AGENTS_FILES = ("AGENTS.md", "CLAUDE.md")
 
 
 def _claude_dir() -> Path:
@@ -37,23 +65,70 @@ def _load_claude_settings() -> Tuple[Optional[Path], Dict[str, Any]]:
 
 
 def _has_api_token(settings: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    """True when `--bare` can authenticate.
+
+    A `--settings` env block does NOT authenticate bare mode on its own, but
+    `build_env()` promotes those values to real environment variables, so a token
+    recorded there still counts.
+    """
     env_block = settings.get("env") if isinstance(settings.get("env"), dict) else {}
     for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         if os.environ.get(key, "").strip():
             return True, f"env:{key}"
         if str(env_block.get(key) or "").strip():
             return True, f"settings:{key}"
+    if str(settings.get("apiKeyHelper") or "").strip():
+        return True, "settings:apiKeyHelper"
     if os.environ.get("CLAUDE_CODE_USE_BEDROCK") or os.environ.get("CLAUDE_CODE_USE_VERTEX"):
         return True, "cloud_provider"
     return False, None
 
 
+def _model_tier(model_id: str) -> str:
+    """Rough cost/capability tier. Pricing is deliberately not asserted here: the
+    local history exposes names, not rates, and a gateway can bill its own."""
+    mid = model_id.lower()
+    if "haiku" in mid:
+        return "fast"
+    if "opus" in mid or "mythos" in mid:
+        return "flagship"
+    return "balanced"
+
+
+def _summarize_denials(raw: Any, limit: int = 12) -> List[Dict[str, str]]:
+    """Compact `result.permission_denials` into tool + first command/path."""
+    out: List[Dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        inp = item.get("tool_input") if isinstance(item.get("tool_input"), dict) else {}
+        target = str(inp.get("command") or inp.get("file_path") or inp.get("path") or "")
+        out.append({"tool": str(item.get("tool_name") or "?"), "target": target[:160]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _agents_context_files(workspace: str, extra_dirs: Optional[List[str]] = None) -> List[str]:
+    """Repo instruction files to inject; `--bare` reads neither AGENTS.md nor CLAUDE.md."""
+    found: List[str] = []
+    for root in [workspace, *(extra_dirs or [])]:
+        if not root:
+            continue
+        base = Path(root).expanduser()
+        for name in AGENTS_FILES:
+            candidate = base / name
+            if candidate.is_file() and str(candidate) not in found:
+                found.append(str(candidate))
+    return found
+
+
 def _scan_recent_claude_models(max_files: int = 15) -> List[str]:
-    """Zero-token discovery of exact canonical model names actually used on this machine."""
+    """Zero-token discovery of exact model names used on this machine, most recent first."""
     proj_dir = _claude_dir() / "projects"
     if not proj_dir.is_dir():
         return []
-    found: set[str] = set()
+    found: Dict[str, None] = {}
     try:
         candidates = sorted(
             proj_dir.rglob("*.jsonl"),
@@ -73,10 +148,12 @@ def _scan_recent_claude_models(max_files: int = 15) -> List[str]:
                     obj = json.loads(ln)
                     m = obj.get("model") or (obj.get("message") or {}).get("model")
                     if isinstance(m, str) and m and not m.startswith("<"):
-                        found.add(m)
+                        found.setdefault(m, None)
         except Exception:
             continue
-    return sorted(found)
+    # Insertion order follows file mtime, so the first entry is the most recently used
+    # model rather than whichever name happens to sort first.
+    return list(found)
 
 
 class ClaudeAdapter(BaseCLIAdapter):
@@ -98,7 +175,7 @@ class ClaudeAdapter(BaseCLIAdapter):
         supports_snapshot = "--system-prompt-snapshot" in help_text
         supports_max_budget = "--max-budget-usd" in help_text
 
-        efforts = ["low", "medium", "high"]
+        efforts = ["low", "medium", "high", "xhigh", "max"]
         m_eff = re.search(r"--effort\s+<level>.*?\(([^)]+)\)", help_text, re.S)
         if m_eff:
             parsed = [x.strip() for x in m_eff.group(1).split(",") if x.strip()]
@@ -114,26 +191,18 @@ class ClaudeAdapter(BaseCLIAdapter):
         # Combine exact observed models + stable aliases if none observed yet
         available_models: List[Dict[str, Any]] = []
         seen_ids = set()
-        price_by_tier = {
-            "fast": None,
-            "balanced": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
-            "flagship": {"input": 4.0, "output": 20.0, "cache_read": 0.20},
-        }
         for mid in observed_models:
-            tier = "flagship" if "opus" in mid else ("fast" if "haiku" in mid else "balanced")
-            entry: Dict[str, Any] = {"id": mid, "tier": tier, "source": "local_history", "efforts": efforts}
-            if price_by_tier.get(tier):
-                entry["pricing_usd_per_1m"] = price_by_tier[tier]
+            entry: Dict[str, Any] = {"id": mid, "tier": _model_tier(mid), "source": "local_history", "efforts": efforts}
             available_models.append(entry)
             seen_ids.add(mid)
-        for alias, tier in (("sonnet", "balanced"), ("opus", "flagship"), ("haiku", "fast")):
+        for alias in ("sonnet", "opus", "haiku", "fable"):
             if not any(alias in x for x in seen_ids):
-                entry = {"id": alias, "tier": tier, "source": "alias_fallback", "efforts": efforts}
-                if price_by_tier.get(tier):
-                    entry["pricing_usd_per_1m"] = price_by_tier[tier]
-                available_models.append(entry)
+                available_models.append(
+                    {"id": alias, "tier": _model_tier(alias), "source": "alias_fallback", "efforts": efforts}
+                )
 
-        # Determine readiness
+        # Readiness. On macOS an OAuth login lives in the keychain, not in a file, so
+        # absence of ~/.claude/.credentials.json proves nothing either way.
         oauth_creds = (_claude_dir() / ".credentials.json").is_file()
         ready = bool(has_token or oauth_creds or settings_path is not None)
         auth_mode = token_src or ("oauth_or_settings" if ready else "unconfigured")
@@ -141,11 +210,14 @@ class ClaudeAdapter(BaseCLIAdapter):
         if base_url:
             reason_parts.append(f"gateway={base_url}")
         if has_token and supports_bare:
-            reason_parts.append("bare=ready")
+            reason_parts.append("bare=ready(auth_exported_to_child_env)")
         elif supports_bare and not has_token:
-            reason_parts.append("bare=skipped(no_api_token,fallback_safe_mode)")
+            reason_parts.append("bare=skipped(no_api_token,fallback_standard)")
         if hook_count:
-            reason_parts.append(f"hooks={hook_count}(bypassed_in_bare)")
+            reason_parts.append(f"hooks={hook_count}(not_loaded:no_user_settings_passed)")
+        host_vars = sorted(k for k in os.environ if k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_"))
+        if host_vars:
+            reason_parts.append(f"host_env_scrubbed={len(host_vars)}")
 
         return ProbeResult(
             provider=self.provider,
@@ -160,10 +232,14 @@ class ClaudeAdapter(BaseCLIAdapter):
             supported_efforts=efforts,
             capabilities={
                 "bare": supports_bare and has_token,
+                "bare_toolset": list(BARE_TOOLSET),
                 "safe_mode": "--safe-mode" in help_text,
                 "restricted_readonly": supports_restricted,
+                "readonly_toolset": READONLY_TOOLS.split(","),
                 "system_prompt_snapshot": supports_snapshot,
                 "max_budget_usd": supports_max_budget,
+                "append_system_prompt_file": run_probe_cmd([bin_path, "--append-system-prompt-file"], timeout=5.0)[2]
+                .find("argument missing") >= 0,
                 "stream_json": True,
                 "resume": True,
                 "worktree_flag": "-w" in help_text or "--worktree" in help_text,
@@ -207,29 +283,49 @@ class ClaudeAdapter(BaseCLIAdapter):
             "stream-json",
         ]
 
+        # `build_env()` exports auth, so a `--settings` file is only ever needed for
+        # apiKeyHelper; passing the user's full settings.json would also re-arm every
+        # hook (verified: --restricted and --bare otherwise run none of them).
+        needs_settings_file = bool(settings_path and str(settings.get("apiKeyHelper") or "").strip())
+        toolset = None
+
         if readonly:
-            # Empirically verified on claude 2.1.332: --restricted + --disallowedTools strips Bash/Edit/Write
+            # --restricted removes Bash (and so `git diff`); --tools names it back and
+            # --allowedTools keeps it to read-only inspection commands.
             cmd.append("--restricted")
-            if use_bare and settings_path:
-                # Note: --restricted uses settings unless bare; combine with --settings when token is needed
-                cmd.extend(["--settings", str(settings_path)])
-            elif settings_path and has_token:
+            if needs_settings_file:
                 cmd.extend(["--settings", str(settings_path)])
             cmd.extend(["--permission-prompts", "none"])
+            toolset = READONLY_TOOLS
+            cmd.extend(["--tools", toolset])
+            allow = READONLY_ALLOWED_TOOLS if not allowed_tools else f"{READONLY_ALLOWED_TOOLS},{allowed_tools}"
+            cmd.extend(["--allowedTools", allow])
             disallowed = READONLY_DISALLOWED if not disallowed_tools else f"{READONLY_DISALLOWED},{disallowed_tools}"
             cmd.extend(["--disallowedTools", disallowed])
             perm_mode = "restricted_readonly"
         else:
             if use_bare:
                 cmd.append("--bare")
-                if settings_path:
+                if needs_settings_file:
                     cmd.extend(["--settings", str(settings_path)])
+                # --bare pins the tool set to Bash/Edit/Read and --tools cannot widen it.
+                toolset = ",".join(BARE_TOOLSET)
             else:
                 cmd.extend(["--disable-slash-commands", "--no-chrome"])
+                toolset = STANDARD_TOOLS
+                cmd.extend(["--tools", toolset])
             cmd.extend(["--exclude-dynamic-system-prompt-sections", "--system-prompt-snapshot", "on"])
             perm_mode = permission_mode or "bypassPermissions"
             disallowed = DEFAULT_GIT_DISALLOWED if not disallowed_tools else f"{DEFAULT_GIT_DISALLOWED},{disallowed_tools}"
             cmd.extend(["--permission-mode", perm_mode, "--disallowedTools", disallowed])
+
+        # Neither mode discovers AGENTS.md, and --bare also skips CLAUDE.md, so the
+        # repo's own rules have to be injected explicitly.
+        # Only the repo being worked in: a dependency repo's rules would bloat the
+        # fixed prefix without governing what this officer may change.
+        agents_files = _agents_context_files(workspace)
+        for ctx in agents_files:
+            cmd.extend(["--append-system-prompt-file", ctx])
 
         if autocompact:
             cmd.extend(["--autocompact", autocompact])
@@ -248,9 +344,8 @@ class ClaudeAdapter(BaseCLIAdapter):
         cmd.extend(["--add-dir", str(run_dir)])
         for extra in extra_add_dirs or []:
             cmd.extend(["--add-dir", extra])
-        cmd.append("--")
-        cmd.append(prompt_text)
-
+        # The prompt goes in on stdin: a handoff carrying a full diff can exceed ARG_MAX,
+        # and an argv prompt is world-readable in `ps`.
         meta = {
             "preset": "claude",
             "resume": resume_id,
@@ -262,8 +357,32 @@ class ClaudeAdapter(BaseCLIAdapter):
             "effort": effort,
             "bare_mode": use_bare,
             "readonly": readonly,
+            "toolset": toolset,
+            "context_files": agents_files,
+            "prompt_via_stdin": True,
         }
         return cmd, meta
+
+    def build_env(self, base_env: Dict[str, str], *, readonly: bool = False) -> Dict[str, str]:
+        """Scrub host-injected CLAUDE_CODE_* vars and export auth for `--bare`.
+
+        A nested `claude` started from inside Claude Code inherits the host's provider
+        wiring and fails with "Not logged in"; `--bare` also reads auth only from real
+        environment variables, never from a `--settings` env block.
+        """
+        env = {
+            key: value
+            for key, value in base_env.items()
+            if (key in HOST_ENV_KEEP and str(value).strip())
+            or not (key in HOST_ENV_EXACT or any(key.startswith(p) for p in HOST_ENV_PREFIXES))
+        }
+        _, settings = _load_claude_settings()
+        settings_env = settings.get("env") if isinstance(settings.get("env"), dict) else {}
+        for key in AUTH_ENV_KEYS:
+            value = str(settings_env.get(key) or "").strip()
+            if value:
+                env[key] = value
+        return env
 
     def extract_activity(self, raw_line: str) -> Tuple[List[str], Optional[str], Optional[str]]:
         milestones: List[str] = []
@@ -383,5 +502,11 @@ class ClaudeAdapter(BaseCLIAdapter):
                         "cost_usd": round(float(obj["total_cost_usd"]), 4)
                         if isinstance(obj.get("total_cost_usd"), (int, float))
                         else None,
+                        # Under `--permission-prompts none` a blocked tool call fails
+                        # silently; without these the orchestrator cannot tell that an
+                        # officer was fenced off mid-task.
+                        "result_subtype": obj.get("subtype"),
+                        "is_error": bool(obj.get("is_error")),
+                        "permission_denials": _summarize_denials(obj.get("permission_denials")),
                     }
         return session_id, last_milestone, (result_text or last_assistant), usage_summary

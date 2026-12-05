@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Installer & configurator for `requirement-delivery` v1.0.0.
+"""Installer & configurator for `requirement-delivery` v1.1.0.
 
-Key v1.0.0 capabilities:
+Key v1.1.0 capabilities:
 - Zero-token pre-scan via `probe_env.py` before asking questions (shows exact
   installed CLIs, readiness, exact model IDs, efforts, and profiles).
 - Supports `--preset standard` (core 5+1 officers) and `--preset classic` (3 officers).
 - Three upgrade modes when `<target>/config/roles.json` already exists:
   1. Full re-selection with old values prefilled (default for 0.3.0 -> 1.0.0).
-  2. `--upgrade-keep-existing`: migrate existing roles to v1.0.0 and only prompt new ones.
+  2. `--upgrade-keep-existing`: migrate existing roles to the current schema and only prompt new ones.
   3. `--keep-config`: keep existing roles.json untouched while refreshing scripts & docs.
 - Custom CLI onboarding by binary name only (`probe_custom_binary` --help + 15s smoke test).
 """
@@ -156,7 +156,7 @@ def _recommend_routing_from_probe(
 
 
 def _migrate_v03_role(role_key: str, old_cfg: Dict[str, Any], template_cfg: Dict[str, Any], providers: Dict[str, Any]) -> Dict[str, Any]:
-    """Upgrade a v0.3.0 role entry cleanly into v1.0.0 schema while preserving user choices."""
+    """Upgrade a v0.3.0 role entry cleanly into v1.1.0 schema while preserving user choices."""
     merged = copy.deepcopy(template_cfg)
     btype = str(old_cfg.get("binding_type") or merged.get("binding_type") or "prompt_role")
     merged["binding_type"] = btype
@@ -474,14 +474,14 @@ def add_role_args(parser: argparse.ArgumentParser, prefix: str, role_title: str)
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Install requirement-delivery v1.0.0 with zero-token environment probing.")
+    parser = argparse.ArgumentParser(description="Install requirement-delivery v1.1.0 with zero-token environment probing.")
     parser.add_argument("--target", type=Path, default=DEFAULT_TARGET)
     parser.add_argument("--preset", choices=("standard", "classic"), default="standard", help="standard (5+1 司) or classic (3 司).")
     parser.add_argument("--non-interactive", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--keep-config", action="store_true", help="Keep existing target roles.json untouched while upgrading files.")
-    parser.add_argument("--upgrade-keep-existing", action="store_true", help="Migrate existing roles to v1.0.0 and only configure newly added roles.")
+    parser.add_argument("--upgrade-keep-existing", action="store_true", help="Migrate existing roles to v1.1.0 and only configure newly added roles.")
     for _key, title, prefix, _prompt, _ro in ROLE_DEFINITIONS_ALL:
         add_role_args(parser, prefix, title)
     return parser.parse_args(argv)
@@ -530,7 +530,7 @@ def main(argv: List[str] | None = None) -> int:
     roles_output.parent.mkdir(parents=True, exist_ok=True)
     roles_output.write_text(rendered_json, encoding="utf-8")
 
-    print(f"Installed requirement-delivery v1.0.0 to: {target}")
+    print(f"Installed requirement-delivery v1.1.0 to: {target}")
     print(f"Role configuration written to:         {roles_output}")
     return 0
 

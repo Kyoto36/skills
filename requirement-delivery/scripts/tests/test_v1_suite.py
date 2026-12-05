@@ -60,6 +60,81 @@ class AdapterCommandTests(unittest.TestCase):
             self.assertNotIn("--bare", ro_cmd)
             self.assertIn("Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree", ro_cmd)
             self.assertTrue(ro_meta["readonly"])
+            # --restricted drops Bash outright, so the reviewer needs it named back
+            # with a read-only allow-list or it cannot run `git diff` at all.
+            self.assertIn("--tools", ro_cmd)
+            self.assertIn("Read,Grep,Glob,Bash", ro_cmd)
+            self.assertTrue(any("Bash(git diff *)" in part for part in ro_cmd))
+
+    def test_claude_never_passes_user_settings_file_without_apikeyhelper(self) -> None:
+        """A --settings file re-arms every user hook; auth goes through the env instead."""
+        adapter = ClaudeAdapter()
+        with mock.patch("adapters.claude._has_api_token", return_value=(True, "env:ANTHROPIC_AUTH_TOKEN")), \
+             mock.patch("adapters.claude._load_claude_settings",
+                        return_value=(Path("/tmp/fake-settings.json"),
+                                      {"env": {"ANTHROPIC_AUTH_TOKEN": "x"}, "hooks": {"PreToolUse": [{}]}})):
+            cmd, _ = adapter.build_command(
+                prompt_text="hi", workspace="/tmp/ws", run_dir="/tmp/run",
+                role_cfg={"slim_bare_mode": True}, readonly=False)
+            self.assertNotIn("--settings", cmd)
+        with mock.patch("adapters.claude._has_api_token", return_value=(True, "settings:apiKeyHelper")), \
+             mock.patch("adapters.claude._load_claude_settings",
+                        return_value=(Path("/tmp/fake-settings.json"), {"apiKeyHelper": "printf tok"})):
+            cmd, _ = adapter.build_command(
+                prompt_text="hi", workspace="/tmp/ws", run_dir="/tmp/run",
+                role_cfg={"slim_bare_mode": True}, readonly=False)
+            self.assertIn("--settings", cmd)
+
+    def test_claude_git_fence_covers_dash_c_and_dash_capital_c_forms(self) -> None:
+        """`git -C dir commit` and `git -c k=v commit` bypass a plain `git commit *` rule."""
+        from adapters.claude import DEFAULT_GIT_DISALLOWED
+
+        patterns = DEFAULT_GIT_DISALLOWED.split(",")
+        for verb in ("commit", "push", "stash", "checkout", "switch", "reset", "branch", "worktree"):
+            self.assertIn(f"Bash(git {verb}*)", patterns)
+            self.assertIn(f"Bash(git * {verb}*)", patterns)
+            self.assertIn(f"Bash(git *{verb}*)", patterns)
+
+    def test_claude_env_scrubs_host_vars_and_exports_auth(self) -> None:
+        """A nested claude inherits the host agent's wiring and fails with Not logged in."""
+        adapter = ClaudeAdapter()
+        with mock.patch("adapters.claude._load_claude_settings",
+                        return_value=(Path("/tmp/fake-settings.json"),
+                                      {"env": {"ANTHROPIC_AUTH_TOKEN": "tok", "ANTHROPIC_BASE_URL": "https://gw"}})):
+            env = adapter.build_env({
+                "PATH": "/bin",
+                "CLAUDECODE": "1",
+                "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
+                "CLAUDE_CODE_USE_BEDROCK": "",
+                "CLAUDE_EFFORT": "max",
+                "ANTHROPIC_BASE_URL": "https://host-injected",
+            })
+        for scrubbed in ("CLAUDECODE", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+                         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_EFFORT"):
+            self.assertNotIn(scrubbed, env)
+        self.assertEqual(env["PATH"], "/bin")
+        # bare mode reads auth only from real env vars, never from a --settings env block
+        self.assertEqual(env["ANTHROPIC_AUTH_TOKEN"], "tok")
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://gw")
+
+    def test_claude_injects_repo_instruction_files_and_pipes_prompt(self) -> None:
+        """--bare skips CLAUDE.md discovery and no mode reads AGENTS.md."""
+        adapter = ClaudeAdapter()
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "repo"
+            ws.mkdir()
+            (ws / "AGENTS.md").write_text("rules", encoding="utf-8")
+            with mock.patch("adapters.claude._has_api_token", return_value=(True, "env:ANTHROPIC_AUTH_TOKEN")), \
+                 mock.patch("adapters.claude._load_claude_settings", return_value=(None, {})):
+                cmd, meta = adapter.build_command(
+                    prompt_text="hi", workspace=str(ws), run_dir=tmp,
+                    role_cfg={"slim_bare_mode": True}, readonly=False)
+            self.assertIn("--append-system-prompt-file", cmd)
+            self.assertIn(str(ws / "AGENTS.md"), cmd)
+            self.assertEqual(meta["context_files"], [str(ws / "AGENTS.md")])
+        # The prompt rides stdin: a diff-laden handoff can exceed ARG_MAX, and argv shows in `ps`.
+        self.assertTrue(meta["prompt_via_stdin"])
+        self.assertNotIn("hi", cmd)
 
     def test_codex_resume_omits_forbidden_flags_and_keeps_readonly(self) -> None:
         adapter = CodexAdapter()
@@ -153,6 +228,32 @@ class DispatchFenceAndRoutingTests(unittest.TestCase):
         (path / "other.py").write_text("print('other')\n", encoding="utf-8")
         subprocess.run(["git", "add", "."], cwd=str(path), check=True)
         subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(path), check=True)
+
+    def test_audit_detects_commit_branch_and_stash(self) -> None:
+        """A commit leaves a clean worktree, so dirty-file hashes alone miss it."""
+        from workspace_audit import changed_paths, snapshot, split_changes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "app"
+            self._init_git_repo(repo)
+            before = snapshot(repo)
+
+            (repo / "src" / "main.py").write_text("print('edited')\n", encoding="utf-8")
+            subprocess.run(["git", "commit", "-qam", "sneaky"], cwd=str(repo), check=True)
+            state, files = split_changes(changed_paths(before, snapshot(repo)))
+            self.assertEqual(files, [], "committing leaves no dirty file to catch")
+            self.assertIn("<git:HEAD>", state)
+
+            after_commit = snapshot(repo)
+            subprocess.run(["git", "switch", "-qc", "side"], cwd=str(repo), check=True)
+            state, _ = split_changes(changed_paths(after_commit, snapshot(repo)))
+            self.assertIn("<git:branch>", state)
+
+            after_branch = snapshot(repo)
+            (repo / "other.py").write_text("print('wip')\n", encoding="utf-8")
+            subprocess.run(["git", "stash", "-q"], cwd=str(repo), check=True)
+            state, _ = split_changes(changed_paths(after_branch, snapshot(repo)))
+            self.assertIn("<git:stash>", state)
 
     def test_dynamic_routing_and_fence_violations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

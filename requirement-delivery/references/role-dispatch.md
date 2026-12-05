@@ -1,4 +1,4 @@
-# Role Dispatch, Dynamic Routing & Handoff Contract (`v1.0.0`)
+# Role Dispatch, Dynamic Routing & Handoff Contract (`v1.1.0`)
 
 本文件为**后端无关的通用调度契约**（绑定方式、核心 5+1 司动态选型与实战升降档、固定前缀 Handoff、重周期熔断与三段式接力）的唯一权威（SSOT）。
 - 当启用角色含 `cli_tool` 时，**按需再读** [cli-runtime.md](./cli-runtime.md)；
@@ -9,8 +9,8 @@
 | `binding_type` | 运行渠道 | 核心机制 |
 | :--- | :--- | :--- |
 | **`cli_tool`** | `dispatch_officer.py` + `watch_milestone.py` | 支持 `claude`、`codex`、`agy`、`gemini`、`custom`，统一落盘 `<tag>.last.md`、`usage` 与 `dispatch-history.jsonl` |
-| **`custom_agent`** | 宿主原生 `invoke_subagent` / `send_message` | 绑定宿主已有 Agent，以 `conversationId` 复用会话 |
-| **`prompt_role`** | 宿主原生 `define_subagent` + `invoke_subagent` | 动态读 `roles/*.md` 作 `SystemPrompt`，硬只读角色设 `EnableWriteTools=False` |
+| **`custom_agent`** | 宿主自带的子会话派发与追问接口（Claude Code：`Agent` + `SendMessage`） | 绑定宿主已有 Agent，以宿主会话 ID 复用会话 |
+| **`prompt_role`** | 同上，以 `roles/*.md` 作系统提示或 Prompt 固定前缀 | 硬只读角色必须在宿主层剥夺写工具（Claude Code：工具白名单只给 `Read`/`Grep`/`Glob`） |
 
 ## 2. 精确模型路由：默认基线 + 运行期动态升降档
 

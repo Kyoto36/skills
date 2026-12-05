@@ -12,6 +12,38 @@ class AuditError(RuntimeError):
     pass
 
 
+# Sentinel keys for committed Git state, so a sneaky `git commit` / branch switch /
+# stash cannot hide behind a clean worktree (dirty-file fingerprints alone miss them).
+GIT_STATE_PREFIX = "<git:"
+GIT_STATE_KEYS = ("<git:HEAD>", "<git:branch>", "<git:stash>")
+
+
+def is_git_state_key(name: str) -> bool:
+    return name.startswith(GIT_STATE_PREFIX)
+
+
+def split_changes(changes):
+    """Partition changed_paths() output into (git_state_keys, worktree_files)."""
+    state = [c for c in changes if is_git_state_key(c)]
+    files = [c for c in changes if not is_git_state_key(c)]
+    return state, files
+
+
+def _git_state(top: Path):
+    """Record HEAD, checked-out branch and stash tip; absent values stay stable strings."""
+    def _read(*args, default=b""):
+        try:
+            return _git(top, *args).strip()
+        except AuditError:
+            return default
+
+    return {
+        "<git:HEAD>": _read("rev-parse", "HEAD", default=b"<no-head>"),
+        "<git:branch>": _read("symbolic-ref", "--quiet", "HEAD", default=b"<detached>"),
+        "<git:stash>": _read("rev-parse", "--quiet", "--verify", "refs/stash", default=b"<no-stash>"),
+    }
+
+
 def _git(repo, *args):
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=30)
@@ -56,6 +88,7 @@ def snapshot(repo: Path):
                     digest.update(_git(path, "rev-parse", "HEAD"))
                     digest.update(repr(sorted((snapshot(path) or {}).items())).encode("utf-8", "backslashreplace"))
             result[os.fsdecode(name)] = digest.digest()
+        result.update(_git_state(top))
         return result
     except (OSError, subprocess.SubprocessError) as exc:
         raise AuditError(str(exc)) from exc

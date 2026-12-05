@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Unified, quote-safe CLI officer launcher for `requirement-delivery` v1.0.0.
+"""Unified, quote-safe CLI officer launcher for `requirement-delivery` v1.1.0.
 
-Key v1.0.0 upgrades:
+Key v1.1.0 upgrades:
 - Dynamic role registry from `config/roles.json` (no hardcoded 3-role enum).
 - Pluggable provider adapters (`claude`, `codex`, `agy`, `gemini`, `custom`) under `scripts/adapters/`.
 - Baseline + runtime dynamic model/effort routing (`--tier` resolved via `default_routing`,
@@ -32,7 +32,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from workspace_audit import AuditError, changed_paths, snapshot
+from workspace_audit import AuditError, changed_paths, snapshot, split_changes
 from adapters import get_adapter
 from adapters.base import RETRY_SIGNAL_RE
 from probe_env import detect_online_devices, probe_baseline_tools
@@ -513,6 +513,10 @@ def build_command_for_role(
         role_cfg, args.tier, args.model, args.effort
     )
     readonly = bool(args.readonly or role_cfg.get("readonly", False))
+    # A read-only officer must still be able to READ the dependency repos it audits;
+    # `claude --restricted` confines the file tools to the working dirs plus --add-dir.
+    view_dirs = list(getattr(args, "readonly_view_dirs", []) or []) if readonly else []
+    add_dirs = list(dict.fromkeys([*(args.extra_add_dir or []), *view_dirs]))
     cmd, meta = adapter.build_command(
         prompt_text=prompt_text,
         workspace=str(args.workspace),
@@ -529,7 +533,7 @@ def build_command_for_role(
         resume_id=args.resume,
         ephemeral=args.ephemeral,
         readonly=readonly,
-        extra_add_dirs=args.extra_add_dir,
+        extra_add_dirs=add_dirs,
         max_budget_usd=args.max_budget_usd,
         extra_config={"output_last_message": args.final_file},
     )
@@ -540,7 +544,7 @@ def build_command_for_role(
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Unified v1.0.0 CLI officer launcher for requirement-delivery."
+        description="Unified v1.1.0 CLI officer launcher for requirement-delivery."
     )
     parser.add_argument("--check-env", action="store_true", help="Check configured CLI providers, git, rg, and --extra-tools.")
     parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices.")
@@ -559,7 +563,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--prompt-file", help="Path to UTF-8 prompt file.")
     parser.add_argument("--config", default=None, help="Optional roles.json path.")
     parser.add_argument("--model", default=None, help="Explicit model override (overrides default_routing).")
-    parser.add_argument("--effort", default=None, help="Explicit reasoning effort override (low|medium|high|xhigh|max|ultra).")
+    parser.add_argument("--effort", default=None, help="Explicit reasoning effort override; claude accepts low|medium|high|xhigh|max.")
     parser.add_argument("--permission-mode", default=None, help="Claude/AGY permission mode.")
     parser.add_argument("--allowed-tools", default=None, help="Optional extra Claude --allowedTools.")
     parser.add_argument("--disallowed-tools", default=None, help="Extra disallowed tools appended to defaults.")
@@ -662,6 +666,8 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
 
     args.workspace = str(effective_workspace)
     args.run_dir = str(run_dir)
+    args.readonly_view_dirs = readonly_deps
+    args.prompt_file = str(prompt_file)
     prompt_text = prompt_file.read_text(encoding="utf-8")
     history_path = run_dir / "dispatch-history.jsonl"
 
@@ -680,7 +686,11 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
     status_path = tmp_dir / f"{tag}.status.json"
 
     if args.dry_run:
-        redacted = argv_cmd[:-1] + [f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"]
+        marker = f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"
+        if meta.get("prompt_via_stdin"):
+            redacted = argv_cmd + [f"<STDIN {marker}>"]
+        else:
+            redacted = argv_cmd[:-1] + [marker]
         _emit({
             "event": "dry_run",
             "role": args.role,
@@ -767,15 +777,30 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
                 if state is not None:
                     before[repo] = state
             audit_available = bool(before)
-            proc = subprocess.Popen(
-                argv_cmd,
-                cwd=str(effective_workspace),
-                stdin=subprocess.DEVNULL,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                close_fds=True,
-                start_new_session=True,
-            )
+            # A nested CLI inherits the host agent's provider wiring and fails to
+            # authenticate; each adapter scrubs what its own binary must not see.
+            child_env = adapter.build_env(os.environ.copy(), readonly=bool(meta.get("readonly")))
+            # Long handoffs (full diffs) can exceed ARG_MAX, and an argv prompt is
+            # visible in `ps`, so adapters that accept stdin get the prompt that way.
+            stdin_src = subprocess.DEVNULL
+            prompt_fh = None
+            if meta.get("prompt_via_stdin"):
+                prompt_fh = open(args.prompt_file, "rb")
+                stdin_src = prompt_fh
+            try:
+                proc = subprocess.Popen(
+                    argv_cmd,
+                    cwd=str(effective_workspace),
+                    stdin=stdin_src,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    close_fds=True,
+                    start_new_session=True,
+                    env=child_env,
+                )
+            finally:
+                if prompt_fh is not None:
+                    prompt_fh.close()
         except AuditError as exc:
             launch_error = str(exc)
             violations.append({"type": "audit_unavailable", "detail": launch_error})
@@ -825,11 +850,18 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         except AuditError as exc:
             violations.append({"type": "audit_unavailable", "repo": str(repo), "detail": str(exc)})
             continue
+        # A commit, branch switch or stash leaves the worktree clean, so committed
+        # Git state is audited separately from dirty files.
+        git_state, changes = split_changes(changes)
         if repo != effective_workspace:
-            if changes:
-                violations.append({"type": "readonly_dep_mutated", "repo": str(repo), "files": changes})
+            if changes or git_state:
+                violations.append({"type": "readonly_dep_mutated", "repo": str(repo),
+                                   "files": changes, "git_state": git_state})
             continue
         new_ws_dirty = changes
+        if git_state:
+            violations.append({"type": "git_state_mutated", "repo": str(repo), "git_state": git_state,
+                               "detail": "Officer committed, switched branch or stashed; commits are the user's call at Gate 4."})
         if meta.get("readonly") and changes:
             violations.append({"type": "readonly_role_mutated", "repo": str(repo), "files": changes})
         if allowed_globs:
@@ -879,6 +911,10 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         "heavy_cycles": heavy_cycles,
         "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= 4_000_000,
         "usage": usage_summary,
+        # Blocked tool calls fail silently under `--permission-prompts none`; surfacing
+        # them keeps a fenced-off officer from looking like a clean run.
+        "permission_denials": (usage_summary or {}).get("permission_denials") or [],
+        "result_subtype": (usage_summary or {}).get("result_subtype"),
         "violations": violations,
         "last_message_file": str(last_msg_path) if last_msg_path else None,
     }

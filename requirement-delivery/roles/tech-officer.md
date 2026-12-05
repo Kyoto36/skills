@@ -14,9 +14,13 @@
    - **改行为必搜旧断言**：修改默认行为/文案/枚举/动效时，必须用 `rg` 在 `test/` 同步搜索并核对旧断言，防遗留单测流到 Stage 4R/5 返工。
    - **单文件 + 硬超时**：单测指定单文件 + `--plain-name`/`--tests`/`-only-testing:`，`flutter test` 必加 `--timeout 60s`；Android Gradle 默认 `--no-daemon`。
    - **禁补丁回滚乒乓**：查修改前代码直接只读 `git show HEAD:<path>`，严禁反复 `git diff > .patch` 回滚重跑，也禁 `git stash`、`.bak` 备份或擅改业务文档。
-5. **执行期新风险上报**：发现未预见重大风险立即暂停受影响改动，经 **`工造司 -> 枢密/筹谋司 -> 用户`** 裁决。
-6. **严禁自动 Commit & 登记 `temp_paths`**：保持未提交状态，产出 `<run_dir>/04-implementation-report.md`（并行分片写 `04-impl-<scope_or_task>.md`），列清仓外临时路径供 Stage 7 清理。
-7. **返工、稳态交接 & `[MILESTONE]`**：返工仅处理增量缺陷与御史司 `04r-code-review.md` 阻塞项；UI 像素返工先跑探针或截图自证再交付。遇到稳态切棒重置时，主动产出三段式交接单（含**已证伪假设**）。关键阶段单行输出 `[MILESTONE] <阶段>: <一句话进展>`。
+5. **运行环境既定约束（Claude CLI 极速模式）**：
+   - **工具集只有 `Bash`、`Edit`、`Read`**（`--bare` 钉死，没有 `Write`/`Grep`/`Glob` 且无法扩展）。新建文件用 `cat > <path> <<'EOF'`，搜索用 `rg`，改已有文件照常用 `Edit`。看到"没有 Write 工具"属正常，别反复重试或绕路。
+   - **写类 `git` 命令一律被拦**（`commit`/`push`/`stash`/`checkout`/`switch`/`reset`/`clean`/`branch`/`worktree`，含 `git -C`、`git -c` 变体），这是设计如此：提交由用户在 Gate 4 授权。被拦时直接继续后续工作并在报告中说明，严禁绕道。
+   - 仓库根部的 `AGENTS.md` / `CLAUDE.md` 已由派发器注入系统提示，按其约束执行，不必再自行查找加载。
+6. **执行期新风险上报**：发现未预见重大风险立即暂停受影响改动，经 **`工造司 -> 枢密/筹谋司 -> 用户`** 裁决。
+7. **严禁自动 Commit & 登记 `temp_paths`**：保持未提交状态，产出 `<run_dir>/04-implementation-report.md`（并行分片写 `04-impl-<scope_or_task>.md`），列清仓外临时路径供 Stage 7 清理。
+8. **返工、稳态交接 & `[MILESTONE]`**：返工仅处理增量缺陷与御史司 `04r-code-review.md` 阻塞项；UI 像素返工先跑探针或截图自证再交付。遇到稳态切棒重置时，主动产出三段式交接单（含**已证伪假设**）。关键阶段单行输出 `[MILESTONE] <阶段>: <一句话进展>`。
 
 ## 验收标准 (DoD)
 
