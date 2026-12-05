@@ -9,8 +9,11 @@
 1. **场景裁剪与外挂 `doc_output_skill` 触发规则**：
    - `bugfix`、`tech_refactor`、`security_perf_audit` **自动跳过 `doc_output_skill` 与 HTML Demo**，改为极简根因/指标简报。
    - `feature`、`spec_only`、`ui_design_only` 及涉及 UI/文案变化的 `cross_platform_sync` 下，若 `config/roles.json` 配了 `doc_output_skill`，**动笔前须先读该 `SKILL.md` 与对应样例**；未配置时使用 [01-requirement-spec.md](../resources/templates/01-requirement-spec.md)。
-2. **基于定稿原型/Demo 生成人话文档（5 禁 4 必）**：
-   - 若激活了【绘卷司】产出 `design-preview/`，先经用户 Gate 1.5 确认原型，再**直接基于定稿 Demo 反推生成面向产品/业务方的定稿需求文档**（让没读过代码的产品同学 1 分钟看懂）。
+2. **基于定稿原型/Demo 生成人话文档（5 禁 4 必 & 与绘卷司防撞车铁律）**：
+   - **唯一 Demo 交接铁律**：
+     - 一句话需求无 UI 或极小 UI 改动时跳过【绘卷司】，由筹谋司按 `doc_output_skill` 直接出短文档（及按需单页轻量 Demo）；
+     - 一句话需求含明显 UI/多页交互变化（无 Figma）时，筹谋司先走查代码并一次聊完待拍板问题，**将 Demo 制作交由【绘卷司】产出唯一一份 `需求名称-demo/`（或 `design-preview/`）+ `02b-design-tokens.json`**；经用户 Gate 1.5 定稿后，筹谋司**直接基于绘卷司定稿原型反推人话业务文档**，严禁两司各画一套 Demo；
+     - 已提供 Figma 稿的需求**不重画 HTML Demo**，由绘卷司按需转译 Tokens/补漏边界态并负责 Stage 6 对照 Figma 视觉走查，筹谋司专注业务规则与 AC 核验。
    - **Demo 屏内纯净铁律**：视口内 100% 呈现真实界面，**严禁叠加「改造区域」「改动点」徽章、红框、虚线框或说明角标**。
    - **五大禁止项**：① 禁十六进制色值（`#xxxxxx`）与像素微调细节；② 禁 HTTP 状态码、接口路径、代码字段/类名；③ 禁算法/复杂度/工程术语；④ 禁冗长工程态真值表；⑤ 禁空洞背景套话及未关闭的“待确认”尾巴。
    - **四大必含项**：① 顶部操作更新记录 + Demo 入口并注明「页面样式与视觉细节以 Demo 为准」；② 改什么、不改什么一句话结论先行；③ 按 Demo 页面/流程逐页对齐规则与「现状 → 改为」对照文案表；④ 每条可肉眼判定的无技术词 AC。

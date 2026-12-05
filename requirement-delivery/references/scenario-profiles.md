@@ -16,7 +16,13 @@ Stage 0 先判定 `scenario_type` 自动拼装激活官署与门禁链路；运�
 | **`security_perf_audit`** *(新增)* | 专项安全审计、性能压测与治理 | 枢密 + **御史**(主责) + 工造 + 督察 | 御史硬只读产出审计清单 -> 确认后工造修复 -> 督察压测/回归对比 |
 | **`spec_only`** | 纯方案/PRD/调研定稿 | 枢密 + 筹谋（+ **绘卷** 按需） | **Gate 1 确认即闭环**：清理 `_tmp/`、保留业务文档/原型、置 `meta.json` `completed` |
 
-## 2. 运行期修饰状态
+## 2. 【绘卷司】按输入形态的 3 档参与度（防重复画 Demo / 防重画 Figma）
+
+- **一句话需求（无 UI 或单按钮/改文案小改）**：**0% 跳过绘卷司**，筹谋司直接按 `doc_output_skill` 出短文档。
+- **一句话需求（明显 UI / 多页交互变化，无 Figma）**：**100% 接管唯一 Demo**（筹谋司先走查代码并聊完问题 → 绘卷司产出唯一原型 + `02b-design-tokens.json` → Gate 1.5 定稿 → 筹谋司反推人话文档 → Stage 6 绘卷司做 Design QA）。
+- **已提供 Figma 稿的需求**：**轻量参与、严禁重画 Demo**（单页简单 Figma 跳过 Stage 1.5；复杂多页仅由绘卷司按需通过 REST API 转译 `02b-design-tokens.json` 并补齐空/错/加载/多语言缺态；**Stage 6 由绘卷司对照原 Figma 与真机 `evidence/` 执行 Design QA**）。
+
+## 3. 运行期修饰状态
 
 - **`paused` 挂起态**：等待外部 PM 审 Demo 或接口联调期间需聊无关任务时，在 `meta.json` 记 `paused_from_stage` 并置 `current_stage = "paused"` 解锁当前会话；用户要求恢复时还原 `paused_from_stage`。
 - **分 `phases` 交付与唯一工单台账**：4–6+ 仓超大改造拆为独立 Phase，每 Phase 走完 `Stage 3 -> 4 -> 5 -> 6 -> Gate 4`；多工单批处理须在 `01` 顶部维护唯一工单台账，终验前回查防遗漏。

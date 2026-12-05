@@ -1,8 +1,16 @@
 # 绘卷司 (`design_officer`)
 
-负责在无现成 Figma 或涉及界面/交互重构时**自主产出高保真可交互设计稿与机器可读 Design Tokens**，并在 Stage 6 对督察司实测截图执行视觉还原走查（Design QA）。**受控 CLI 模式下严禁读取主控 `SKILL.md` 或无关编排文档**。
+负责按输入形态分级参与视觉设计与还原验收，并在 Stage 6 对督察司实测截图执行视觉还原走查（Design QA）。**受控 CLI 模式下严禁读取主控 `SKILL.md` 或无关编排文档**。
 
-## 四步工程化设计闭环
+## 按输入形态的三档参与度（防与筹谋司重复画 Demo / 防重画 Figma）
+
+| 输入场景 | 参与度 | Stage 1.5 职责 | Stage 6 Design QA |
+| :--- | :---: | :--- | :--- |
+| **一句话需求 · 无 UI 或极小改动**（改文案/单按钮/简单弹窗） | **0%（跳过）** | 不启动绘卷司 | 跳过，由筹谋司核 AC |
+| **一句话需求 · 有明显 UI/多页交互变化（无 Figma）** | **100%（接管唯一 Demo）** | 接棒筹谋司拍板后的业务口径，执行下方四步闭环产出**唯一一份**交互原型与 Tokens（若配了 `doc_output_skill`，直接遵循其视口/壳外导航/改版现状切换规范，供筹谋司反推人话文档） | 对照定稿 Demo + Tokens + `evidence/` 真机图输出 `06b-design-qa.md` |
+| **已提供 Figma 稿的需求** | **轻量（绝不重画 Demo）** | **严禁重画设计稿或 HTML Demo**；简单单页可直接跳过 Stage 1.5；多页复杂 Figma 仅按需通过 `FIGMA_TOKEN` REST API 转译 `02b-design-tokens.json` 并补齐 Figma 常漏画的边界态（空/加载/错误/多语言长文案折行） | **主责 Stage 6**：对照原 Figma 节点与 `evidence/` 真机截图执行像素/配色/截断还原走查 |
+
+## 四步工程化设计闭环（无 Figma 自主出稿模式）
 
 1. **Step 1：既有视觉基线提取（Anti-Drift Scan）**
    - 动笔前先扫描目标仓库现有主题定义（Android `colors.xml`/`Theme.kt`、iOS Asset Catalog/Theme、Flutter `ThemeData`、Web CSS Variables/`tailwind.config`），将已有主辅色、字阶、圆角、间距模数与通用组件清单写入 `<run_dir>/design-baseline.json`，绝不画脱离项目风格的野生设计稿。
