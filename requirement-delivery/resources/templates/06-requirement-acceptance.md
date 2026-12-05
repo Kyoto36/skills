@@ -25,8 +25,9 @@
 
 - **全链路产物目录**: `<run_dir>`
 - **待用户终验确认后执行的收尾动作**:
-  - [ ] 逐仓执行 `git commit`（列出仓库、目标分支与提交范围：`<repo -> branch: files>`）
-  - [ ] **Layer 1 清理隔离工作区**：移除全部新建 `git worktree`、临时隔离分支及隔离根目录（`<isolated_root_or_none>`）
+  - [ ] 仅按明确的提交授权逐仓执行 `git commit`（列出仓库、目标分支与提交范围：`<repo -> branch: files>`）
+  - [ ] 在 `meta.json.verification.items` 中逐项核对工单/用例、结论、保留证据、实际提交或未提交状态、接受待验的范围与确认。打开证据，确认清理后仍可访问。
+  - [ ] **Layer 1 清理隔离工作区**：核对分片成果已整合或已获丢弃授权，再移除本次新建 `git worktree`、临时隔离分支及隔离根目录（`<isolated_root_or_none>`）
   - [ ] **Layer 2 清理外部临时文件**：删除 `meta.json.temp_paths` 中的 `/tmp/...`、`scratch/` 等路径（`<paths_or_none>`）
   - [ ] **Layer 3 清理过程性文档**：删除 `<run_dir>/` 下过程文件（`01-delivery-brief.md`、`02`–`06`、`04r`、`task-graph.json` 及 `_tmp/`）
   - [ ] **保留归档并解锁会话**：保留最终业务文档/原型（`<kept_docs>`）、`evidence/`、`meta.json` (`completed`) 与 `dispatch-history.jsonl`

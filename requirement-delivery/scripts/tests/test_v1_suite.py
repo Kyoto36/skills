@@ -73,10 +73,13 @@ class AdapterCommandTests(unittest.TestCase):
             resume_id="thread-123",
             readonly=True,
         )
-        self.assertEqual(cmd[:4], ["codex", "exec", "resume", "thread-123"])
-        for forbidden in ("-C", "--add-dir", "-s", "--approve-for-me", "-p"):
-            self.assertNotIn(forbidden, cmd)
-        self.assertIn('sandbox_mode="read-only"', cmd)
+        parent, child = cmd[:cmd.index("resume")], cmd[cmd.index("resume"):]
+        self.assertEqual(child[:2], ["resume", "thread-123"])
+        self.assertEqual(parent[parent.index("-C") + 1], "/tmp/ws")
+        self.assertEqual(parent[parent.index("-s") + 1], "read-only")
+        for flag in ("-C", "--add-dir", "-s", "-p"):
+            self.assertNotIn(flag, child)
+        self.assertNotIn("--add-dir", parent)
         self.assertEqual(meta["sandbox"], "read-only")
 
     def test_agy_uses_equals_p_flag_and_parses_stream(self) -> None:
@@ -229,6 +232,8 @@ print("[MILESTONE] Done")
             self.assertEqual(dry_obj["routing_source"], "baseline_routing(complex_plan)")
 
             # 2. Live execution catches BOTH out_of_scope_write AND readonly_dep_mutated
+            (ws / "other.py").write_text("existing user edit")
+            (dep / "src" / "main.py").write_text("existing dependency edit")
             res_run = subprocess.run(
                 [
                     sys.executable, str(SCRIPTS_DIR / "dispatch_officer.py"),
@@ -243,9 +248,16 @@ print("[MILESTONE] Done")
                     "--run-dir", str(run_dir),
                     "--prompt-file", str(prompt_p),
                 ],
-                text=True, capture_output=True, check=True,
+                text=True, capture_output=True, check=False,
             )
             fin_obj = json.loads(res_run.stdout.strip().splitlines()[-1])
+            self.assertNotEqual(res_run.returncode, 0)
+            self.assertEqual(fin_obj["exit_code"], res_run.returncode)
+            self.assertEqual(fin_obj["process_exit_code"], 0)
+            self.assertEqual(fin_obj["audit_status"], "failed")
+            status = json.loads((run_dir / "_tmp/t2.status.json").read_text())
+            self.assertEqual(status["state"], "failed")
+            self.assertEqual(status["violations"], fin_obj["violations"])
             vtypes = {v["type"] for v in fin_obj["violations"]}
             self.assertEqual(vtypes, {"out_of_scope_write", "readonly_dep_mutated"})
             self.assertTrue(Path(fin_obj["last_message_file"]).is_file())

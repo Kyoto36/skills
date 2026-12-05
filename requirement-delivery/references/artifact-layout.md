@@ -77,6 +77,7 @@
     "automation": { "status": "pending", "evidence": [] },
     "device": { "status": "pending", "evidence": [] },
     "live_api": { "status": "not_applicable", "evidence": [] },
+    "items": [],
     "user_acceptance": []
   },
   "role_sessions": {
@@ -98,3 +99,13 @@
   "cleanup_summary": null
 }
 ```
+
+### 终验索引
+
+枢密司在清理前把每个交付工单、AC 或用例登记到 `verification.items`，与 `05`、`06` 及本次清单逐项核对。例：
+
+```json
+{"id":"AC-01","result":"PASS","evidence":["evidence/android/AC-01.png"],"revisions":[{"repo":"android","commit":"<实际提交 SHA>"}],"accepted_pending":null}
+```
+
+未提交时以 `{"repo":"android","state":"local_uncommitted"}` 登记。仍待验的条目保留 `PENDING`，在 `accepted_pending` 中写明用户确认的具体范围和确认依据。纯文档或设计交付的 `revisions` 可为空，证据引用实际保留的定稿文档、设计产物或已确认的原稿链接。清理后索引中的每个本地相对路径仍应可打开。

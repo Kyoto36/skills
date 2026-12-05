@@ -8,20 +8,20 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **0** 预检与路由 | **枢密司**（主控） | `config/roles.json` 存在 | `probe_env.py` 探测 CLI/精确模型/在线真机；判定 `scenario_type`；扫描单/多仓并建工作区；初始化 `meta.json` | Stage 1 | 缺 `roles.json` -> 引导安装；有脏改动 -> 先上报；建隔离区 -> 先让用户选仓 |
 | **1** 需求与选型 | 筹谋司（`bugfix`/`tech_refactor`: 工造司） | Stage 0 完成 | 输出 `01` 简报（含**预消化代码包**）与业务方案；按 `default_routing` 选定各司**真实模型全名** | 有自出设计 -> Stage 1.5；否则 -> Gate 1 | 架构/边界疑问 -> 按需咨询；业务待拍板 -> `/grill-me` |
-| **1.5** 自主设计 *(按需)* | **绘卷司** | Stage 1 需要出设计稿 | 提取 `design-baseline.json`，产出 `design-preview/`（屏内纯净 + 6 态 + 多语言）+ `02b-design-tokens.json` + `02a-design-spec.md` | **Gate 1.5** 用户审查原型 -> 筹谋反推人话文档 -> Gate 1 | 不满意 -> 退回绘卷司低成本返工 |
-| **2** **Gate 1 审查** | **User** | Stage 1（及 1.5）就绪 | 审查业务口径、工作区/隔离仓、**各司精确模型**与实测前置条件 | Stage 3（`spec_only`/`ui_design_only` 直接闭环） | 退回 Stage 1 / 1.5；等外部确认 -> `paused` |
+| **1.5** 自主设计 *(按需)* | **绘卷司** | Stage 1 需要出设计稿 | 提取 `design-baseline.json`，产出 `design-preview/`（屏内纯净 + 6 态 + 多语言）+ `02b-design-tokens.json` + `02a-design-spec.md` | **Gate 1.5** 用户定稿。仅设计（`ui_design_only`）记录确认和交付物，立即置 `completed`。其余需业务文档的场景由筹谋反推文档后进 Gate 1 | 不满意 -> 退回绘卷司低成本返工 |
+| **2** **Gate 1 审查** | **User** | Stage 1（及 1.5）就绪 | 审查业务口径、工作区/隔离仓、**各司精确模型**与实测前置条件 | Stage 3（仅 `spec_only` 在此闭环） | 退回 Stage 1 / 1.5；等外部确认 -> `paused` |
 | **3** 设计/DAG/用例 | 工造司 & 督察司 | Gate 1 通过 | 跨端先冻结 `02d-interface-contract.md`；复杂多模块建 `task-graph.json`（用 `task_graph.py` 校验）；督察司前置 1–3 条高风险断言再写 `03-test-cases.md` | Stage 4 | 发现重大新风险 -> 暂停受影响部分经 `筹谋/枢密 -> 用户` 上报 |
-| **4** 开发与自测 | 工造司 | 契约/设计就绪 | 在 `allowed_paths` 与隔离分片（同仓并发用 `--isolate-shard`）内编码，日志重定向采样、同步旧断言、跑通 `verify_cmd`，写 `04` 报告 | `standard`/`complex` -> **Stage 4R**；`feature_lite` -> Stage 5 | 自测未过 -> 内部修通；越界/依赖仓污染 -> 拦截修正 |
+| **4** 开发与自测 | 工造司 | 契约/设计就绪 | 在 `allowed_paths` 与隔离分片（同仓默认串行，用户明确要求 worktree 时可用 `--isolate-shard`）内编码，日志重定向采样、同步旧断言、跑通 `verify_cmd`，写 `04` 报告 | `standard`/`complex` -> **Stage 4R**；`feature_lite` -> Stage 5 | 自测未过 -> 内部修通；越界/依赖仓污染 -> 拦截修正 |
 | **4R** **微门禁审校** *(按需)* | **御史司** (`readonly=true`) | Stage 4 自测通过 | **硬只读**审查 `git diff`（契约/Tokens/旧单测/并发安全/越界），产出 `04r-code-review.md` | `PASS` -> Stage 5 | `CHANGES_REQUESTED` -> 退回 Stage 4 修 `BLOCKER` |
 | **5** **Gate 2 验收** | 督察司 | Stage 3B & 4/4R 完成 | **Diff 优先** + 官方真机/自动化实测（外挂 `device_qa_skill`），截图落 `<run_dir>/evidence/`，产出 `05-qa-acceptance-report.md` | Stage 6 | `FAIL` -> 退回 Stage 4（按需自动升档模型）；触发熔断 -> 升级用户 |
 | **6** **Gate 3 验收** | 筹谋司 & **绘卷司** | Gate 2 `PASS`（或用户接受待验项） | 筹谋核 AC 与业务闭环；有 UI 时绘卷对照 `evidence/` 与 Tokens 产出 `06b-design-qa.md`；合写 `06-requirement-acceptance.md` | Stage 7 | `FAIL` -> 退回 Stage 4（先改 Demo 再重出文档）并重走 Gate 2->3 |
-| **7** **Gate 4 收尾** | **User** -> 枢密司 | Gate 3 通过 | 呈报 `01`–`06`、分仓 diff 与清理清单；确认后逐仓 `git commit` + 三层清理，置 `meta.json` `completed` | `COMPLETED` | 微调 -> 按性质退回 Stage 1 / 4 |
+| **7** **Gate 4 收尾** | **User** -> 枢密司 | Gate 3 通过 | 呈报 `01`–`06`、分仓 diff 与清理清单；按用户明确授权逐仓提交，登记实际版本与逐项证据后清理，置 `meta.json` `completed` | `COMPLETED` | 微调 -> 按性质退回 Stage 1 / 4 |
 
 ## 2. 工作区供应、只读依赖防污染与风险上报（SSOT）
 
 1. **多仓拓扑、脏基线与隔离分片**：
-   - 先跳过 `node_modules`、`build`、`.dart_tool` 扫全部 Git 仓。已有未提交改动必须先上报用户；原位继续则记录 `meta.json.workspace.baseline_dirty_files`，校验仅比对新增改动。
-   - 建隔离区前由用户确认纳入仓库后建 `git worktree`；**同仓拆 2–4 路并发修改时，强制使用独立 worktree 分片（`--isolate-shard` 或 `Workspace="branch"`）**，防构建锁与索引锁互踩。
+   - 先跳过 `node_modules`、`build`、`.dart_tool` 扫全部 Git 仓。已有未提交改动必须先上报用户；原位继续则记录 `meta.json.workspace.baseline_dirty_files`，按派发前后的文件内容和索引状态校验，启动时已脏的文件也在核对范围内。
+   - 同仓写入默认在当前分支串行。用户明确要求 worktree 后，才在指定仓库使用独立分片；重试复用已登记的同仓分片。
 2. **依赖仓防污染与路径白名单**：`readonly_deps` 在调度结束（CLI 自动 / 会话由枢密跑 `git status`）必检；任何新增修改均属违规拦截。
 3. **依赖工具与在线真机探测**：Stage 0 执行 `python3 <skill_dir>/scripts/probe_env.py --devices [--extra-tools ...]` 并写入 `meta.json`。缺工具时先问用户是否安装，不静默长期降级。
 4. **Gate 1 实测前置与动态升降档授权**：同一次审查确认设备、构建、测试账号、数据、沙箱及各司精确模型；`meta.json.verification` 分别记录自动化、真机与真实接口状态。
@@ -29,8 +29,8 @@
 ## 3. 会话粘性、`paused`、`aborted` 与三层清理（SSOT）
 
 1. **状态锁定**：`meta.json.current_stage` 非 `completed`/`aborted`/`paused` 时严禁绕过工造司改码或跳过御史/督察验收（`paused` 解锁无关对话，恢复时还原 `paused_from_stage`）。
-2. **三层清理（Gate 4 用户确认 `git commit` 后或 `aborted` 确认丢弃改动后执行）**：
-   - **Layer 1（隔离工作区）**：移除全部 `git worktree`（含 `_tmp/shards/`）、临时分支与 `<isolated_root>`；
+2. **三层清理（Gate 4 用户确认清理且已记录实际提交或本地未提交状态后，或 `aborted` 确认丢弃改动后执行）**：
+   - **Layer 1（隔离工作区）**：先核对本次分片中已跟踪及未跟踪的成果均已整合，或已获明确丢弃授权。若仍有待整合成果，暂停全部清理并保留分片及其父目录。确认后仅移除本次创建的 worktree、临时分支和隔离根目录。
    - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `<run_dir>` 外部路径；
-   - **Layer 3（过程性文档）**：将验收摘要写入 `meta.json.verification` 后，删除 `01-delivery-brief.md`、`02`–`06`、`04r`、`06b`、`task-graph.json`、`design-baseline.json` 与 `_tmp/`。保留最终业务文档、`design-preview/`（或 Demo）、`02b-design-tokens.json`（如产自 `ui_design_only`）、`evidence/`、终态 `meta.json` 和 `dispatch-history.jsonl`。
+   - **Layer 3（过程性文档）**：按交付工单/AC/用例填写 `meta.json.verification.items`。把结果、保留证据相对路径、逐仓提交或本地未提交状态、用户接受的待验范围和确认记录逐项对齐；在清理前逐个打开证据，指向临时路径的先转存到 `evidence/`。必要证据缺失时保留原报告并停在当前阶段。核对后，删除 `01-delivery-brief.md`、`02`–`06`、`04r`、`06b`、`task-graph.json`、`design-baseline.json` 与 `_tmp/`。保留最终业务文档、`design-preview/`（或 Demo）、`02b-design-tokens.json`（如产自 `ui_design_only`）、`evidence/`、终态 `meta.json` 和 `dispatch-history.jsonl`。
 3. **语义停滞熔断**：遇连续两轮同根因零进展、双向震荡、物理阻塞或前提自相矛盾立即升级用户。

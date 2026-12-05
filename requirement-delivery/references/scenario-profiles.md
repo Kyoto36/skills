@@ -8,7 +8,7 @@ Stage 0 先判定 `scenario_type` 自动拼装激活官署与门禁链路；运�
 | :--- | :--- | :--- | :--- |
 | **`feature`** *(默认)* | 完整新功能、含新页面或大交互改版 | 枢密 + 筹谋 + **绘卷** *(无 Figma 时)* + 工造 + **御史** + 督察 | 绘卷出原型/Tokens -> Gate 1.5 -> 筹谋反推人话文档 -> Gate 1 -> Task DAG -> 御史审校 -> 真机 QA -> 业务+视觉双验 |
 | **`feature_lite`** *(原 `simple`)* | 局部微调、小型单端需求 | 枢密 + 筹谋 + 工造 + 督察（自动跳过绘卷与御史） | 启用快车道：免 Stage 1 外部咨询、免独立 `02` 设计、合并 Stage 3B+5 |
-| **`ui_design_only`** *(新增)* | 仅出设计稿、交互原型与视觉规范 | 枢密 + 筹谋 + **绘卷** | 绘卷产出 `design-baseline.json`、`design-preview/`、`02b-design-tokens.json` -> Gate 1.5 定稿即闭环 |
+| **`ui_design_only`** *(新增)* | 仅出设计稿、交互原型与视觉规范 | 枢密 + 筹谋 + **绘卷** | 绘卷产出 `design-baseline.json`、`design-preview/`、`02b-design-tokens.json` -> Gate 1.5 用户定稿即登记最终设计产物与确认，置 `completed`。Gate 1、2、3、4 记为 `not_applicable` |
 | **`bugfix`** | 缺陷定位与热修回归 | 枢密 + 工造 + 督察（高风险改动加 **御史**） | 跳过 `doc_output_skill` / Demo / 绘卷；Stage 1 本地 `rg` 复现；必跑复现回归用例 |
 | **`tech_refactor`** | 纯技术重构、性能优化、升级 | 枢密 + 工造 + **御史** + 督察 | 跳过 `doc_output_skill` / Demo；强制量化前后指标、回滚策略与零行为回归清单 |
 | **`cross_platform_sync`** | 多端字段/错误码/文案对齐、双三端不一致 | 枢密 + 筹谋 + **绘卷** *(UI 变更)* + 多端工造 + **御史** + 督察 | 先冻结 `02d-interface-contract.md` 契约锁，再按仓并行派发与逐端验收 |
@@ -20,7 +20,7 @@ Stage 0 先判定 `scenario_type` 自动拼装激活官署与门禁链路；运�
 
 - **一句话需求（无 UI 或单按钮/改文案小改）**：**0% 跳过绘卷司**，筹谋司直接按 `doc_output_skill` 出短文档。
 - **一句话需求（明显 UI / 多页交互变化，无 Figma）**：**100% 接管唯一 Demo**（筹谋司先走查代码并聊完问题 → 绘卷司产出唯一原型 + `02b-design-tokens.json` → Gate 1.5 定稿 → 筹谋司反推人话文档 → Stage 6 绘卷司做 Design QA）。
-- **已提供 Figma 稿的需求**：**轻量参与、严禁重画 Demo**（单页简单 Figma 跳过 Stage 1.5；复杂多页仅由绘卷司按需通过 REST API 转译 `02b-design-tokens.json` 并补齐空/错/加载/多语言缺态；**Stage 6 由绘卷司对照原 Figma 与真机 `evidence/` 执行 Design QA**）。
+- **已提供 Figma 稿的需求**：**轻量参与、严禁重画 Demo**（开发任务的单页简单 Figma 可跳过出稿。仅设计任务在 Gate 1.5 确认原稿及约定补充；复杂多页仅由绘卷司按需通过 REST API 转译 `02b-design-tokens.json` 并补齐空/错/加载/多语言缺态；**Stage 6 由绘卷司对照原 Figma 与真机 `evidence/` 执行 Design QA**）。
 
 ## 3. 运行期修饰状态
 

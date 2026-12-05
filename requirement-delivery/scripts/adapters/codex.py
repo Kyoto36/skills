@@ -219,47 +219,11 @@ class CodexAdapter(BaseCLIAdapter):
             "readonly": readonly,
         }
 
-        if resume_id:
-            # Strict codex exec resume compatibility: never pass -C, --add-dir, -s, --approve-for-me, -p.
-            cmd: List[str] = [
-                "codex",
-                "exec",
-                "resume",
-                resume_id,
-                "--skip-git-repo-check",
-                "--json",
-                "-c",
-                f"model_reasoning_effort={effort_val}",
-                "-c",
-                f'sandbox_mode="{sandbox_val}"',
-            ]
-            if sandbox_val == "workspace-write":
-                cmd.extend(["-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(run_dir)])}"])
-            if not codex_proxy_already_enabled():
-                cmd.extend(["-c", "features.respect_system_proxy=true"])
-            if use_model:
-                cmd.extend(["-m", use_model])
-            cmd.append("--")
-            cmd.append(prompt_text)
-            return cmd, meta
-
-        cmd = [
-            "codex",
-            "exec",
-            "-C",
-            str(workspace),
-            "--add-dir",
-            str(run_dir),
-            "--skip-git-repo-check",
-            "--json",
-            "-s",
-            sandbox_val,
-            "-c",
-            f"model_reasoning_effort={effort_val}",
-        ]
-        if not readonly:
-            for extra in extra_add_dirs or []:
-                cmd.extend(["--add-dir", extra])
+        # exec owns the workspace and permission flags, including for resumed turns.
+        cmd = ["codex", "exec", "-C", str(workspace), "-s", sandbox_val]
+        if sandbox_val == "workspace-write":
+            for root in dict.fromkeys([str(run_dir), *(extra_add_dirs or [])]):
+                cmd.extend(["--add-dir", root])
         if not codex_proxy_already_enabled():
             cmd.extend(["-c", "features.respect_system_proxy=true"])
 
@@ -271,9 +235,15 @@ class CodexAdapter(BaseCLIAdapter):
             else:
                 meta["profile_warning"] = (
                     f"Codex profile '{chosen_profile}' not found under {codex_home()}/{chosen_profile}.config.toml "
-                    f"or config.toml; omitted -p."
+                    f"or config.toml."
                 )
 
+        if resume_id:
+            cmd.extend(["resume", resume_id])
+        cmd.extend(["--skip-git-repo-check", "--json", "-c", f"model_reasoning_effort={effort_val}"])
+        final_output = (extra_config or {}).get("output_last_message")
+        if final_output:
+            cmd.extend(["-o", str(final_output)])
         if use_model:
             cmd.extend(["-m", use_model])
         if ephemeral:
@@ -322,46 +292,45 @@ class CodexAdapter(BaseCLIAdapter):
                 action = "Edit files"
         return milestones, action, cmd_key
 
-    def summarize_log(self, log_path: Path) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]]]:
-        thread_id: Optional[str] = None
-        last_milestone: Optional[str] = None
-        last_assistant: Optional[str] = None
-        usage_summary: Optional[Dict[str, Any]] = None
-        if not log_path.is_file():
-            return None, None, None, None
+    def read_result(self, log_path: Path, final_path: Optional[Path]):
+        thread_id = last_milestone = usage = None
+        turn_status = "incomplete"
+        if log_path.is_file():
+            with log_path.open(encoding="utf-8", errors="replace") as log:
+                for line in log:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    kind = event.get("type")
+                    if kind == "thread.started":
+                        thread_id = event.get("thread_id")
+                    elif kind == "turn.started":
+                        turn_status, usage = "incomplete", None
+                    elif kind == "turn.failed":
+                        turn_status = "failed"
+                    elif kind == "turn.completed":
+                        turn_status = "completed"
+                        raw = event.get("usage") or {}
+                        usage = {
+                            "input_tokens": raw.get("input_tokens"),
+                            "cache_read_tokens": raw.get("cached_input_tokens"),
+                            "cache_creation_tokens": raw.get("cache_write_input_tokens"),
+                            "output_tokens": raw.get("output_tokens"),
+                            "reasoning_output_tokens": raw.get("reasoning_output_tokens"),
+                        }
+                    elif kind == "item.completed":
+                        item = event.get("item") or {}
+                        if item.get("type") == "agent_message":
+                            for msg in (item.get("text") or "").splitlines():
+                                if msg.strip().startswith("[MILESTONE]"):
+                                    last_milestone = msg.strip()
+        final = None
+        if turn_status == "completed" and final_path and final_path.is_file():
+            final = final_path.read_text(encoding="utf-8", errors="replace").strip() or None
+        return thread_id, last_milestone, final, usage, turn_status
 
-        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
-            for raw in fh:
-                s = raw.strip()
-                if not s.startswith("{"):
-                    if s.startswith("[MILESTONE]"):
-                        last_milestone = s
-                    continue
-                try:
-                    obj = json.loads(s)
-                except Exception:
-                    continue
-                if not isinstance(obj, dict):
-                    continue
-                if not thread_id and isinstance(obj.get("thread_id"), str):
-                    thread_id = obj["thread_id"]
-                mtype = obj.get("type")
-                if mtype == "item.completed":
-                    item = obj.get("item", {})
-                    if isinstance(item, dict) and item.get("type") == "agent_message":
-                        txt = item.get("text") or item.get("message") or ""
-                        if isinstance(txt, str) and txt.strip():
-                            last_assistant = txt.strip()
-                            for ln in txt.splitlines():
-                                if ln.strip().startswith("[MILESTONE]"):
-                                    last_milestone = ln.strip()
-                elif mtype == "turn.completed" and isinstance(obj.get("usage"), dict):
-                    cu = obj["usage"]
-                    usage_summary = {
-                        "input_tokens": cu.get("input_tokens"),
-                        "cache_read_tokens": cu.get("cached_input_tokens"),
-                        "cache_creation_tokens": cu.get("cache_write_input_tokens"),
-                        "output_tokens": cu.get("output_tokens"),
-                        "reasoning_output_tokens": cu.get("reasoning_output_tokens"),
-                    }
-        return thread_id, last_milestone, last_assistant, usage_summary
+    def summarize_log(self, log_path: Path):
+        return self.read_result(log_path, log_path.with_suffix(".last.md"))[:4]

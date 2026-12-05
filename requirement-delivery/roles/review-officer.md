@@ -19,4 +19,5 @@
 ## 验收标准 (DoD)
 
 - [ ] 审查期间零工作区文件改动（`git status` 洁净）。
+- [ ] 最终回复另起一行给出 `[VERDICT] PASS` 或 `[VERDICT] CHANGES_REQUESTED`，与报告一致。
 - [ ] `04r-code-review.md` 明确给出 `PASS` / `CHANGES_REQUESTED` 结论及逐条可定位行号。

@@ -256,6 +256,38 @@ def watch_run_dir(
         except OSError:
             pass
 
+    def report_terminal(st, key):
+        entry = cursor.setdefault(key, {})
+        if entry.get("finished_reported"):
+            return
+        entry["finished_reported"] = True
+        failed = st.get("state") in {"failed", "exited_unrecorded"} or st.get("exit_code") != 0
+        triggers.append({
+            "type": "officer_failed" if failed else "officer_finished",
+            **{field: st.get(field) for field in ("dispatch_id", "tag", "role", "scope", "exit_code",
+                                                   "process_exit_code", "audit_status", "turn_status",
+                                                   "business_verdict", "violations")},
+        })
+
+    def read_completions():
+        # A retry can replace the tag's status before a waiter reattaches.
+        history = run_dir / "dispatch-history.jsonl"
+        if not history.is_file():
+            return
+        saved = cursor.setdefault("_history", {"offset": 0})
+        with history.open("rb") as stream:
+            stream.seek(saved["offset"])
+            for raw in iter(stream.readline, b""):
+                if not raw.endswith(b"\n"):
+                    break
+                saved["offset"] = stream.tell()
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if row.get("event") == "finished" and row.get("dispatch_id") and "audit_status" in row:
+                    report_terminal(row, "terminal:" + row["dispatch_id"])
+
     t0 = time.monotonic()
     deadline = t0 + max(5, timeout_seconds)
     triggers: List[Dict[str, Any]] = []
@@ -269,6 +301,7 @@ def watch_run_dir(
         running_count = 0
         running_pids: List[Tuple[str, int]] = []
 
+        read_completions()
         for sp in sorted(tmp_dir.glob("*.status.json")):
             try:
                 st = json.loads(sp.read_text(encoding="utf-8"))
@@ -278,7 +311,7 @@ def watch_run_dir(
                 continue
             tag = str(st["tag"])
             started_ep = st.get("started_epoch") or 0
-            key = f"{tag}:{started_ep}"
+            key = str(st.get("dispatch_id") or f"{tag}:{started_ep}")
             entry = cursor.setdefault(
                 key,
                 {
@@ -292,11 +325,14 @@ def watch_run_dir(
             )
 
             pid = st.get("pid")
-            is_running = st.get("state") == "running" and (isinstance(pid, int) and is_pid_alive(pid))
+            owner = st.get("dispatcher_pid") or pid
+            active_state = st.get("state") in {"waiting", "running", "auditing"}
+            is_running = active_state and isinstance(owner, int) and is_pid_alive(owner)
             if is_running:
                 running_count += 1
                 saw_running_officer = True
-                running_pids.append((tag, pid))
+                if isinstance(pid, int):
+                    running_pids.append((tag, pid))
 
             log_p = tmp_dir / f"{tag}.jsonl"
             if log_p.is_file():
@@ -379,12 +415,18 @@ def watch_run_dir(
                         "detail": f"Step count reached {st.get('step_count')} (watch for context bloat / log flooding).",
                     })
 
-            if not is_running and not entry.get("finished_reported"):
-                entry["finished_reported"] = True
+            if active_state and not is_running:
+                # The owner may have published its final status just before exiting.
                 try:
                     st = json.loads(sp.read_text(encoding="utf-8"))
-                except Exception:
-                    pass
+                except (OSError, ValueError):
+                    continue
+                if str(st.get("dispatch_id") or f"{tag}:{st.get('started_epoch') or 0}") != key:
+                    continue
+                if st.get("state") in {"waiting", "running", "auditing"}:
+                    st["state"] = "exited_unrecorded"
+            if st.get("state") in {"finished", "failed", "exited_unrecorded"}:
+                report_terminal(st, "terminal:" + key)
 
             elapsed_s = round(max(0.0, now_epoch - float(started_ep)), 1) if started_ep else st.get("elapsed_seconds")
             last_act_ep = st.get("last_activity_epoch") or started_ep
@@ -393,7 +435,7 @@ def watch_run_dir(
                 "tag": tag,
                 "role": st.get("role"),
                 "scope": st.get("scope"),
-                "state": "running" if is_running else st.get("state", "finished"),
+                "state": st.get("state"),
                 "elapsed_seconds": elapsed_s if is_running else st.get("elapsed_seconds"),
                 "idle_seconds": idle_s,
                 "step_count": st.get("step_count", 0),

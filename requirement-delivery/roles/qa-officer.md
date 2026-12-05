@@ -16,5 +16,6 @@
 
 ## 验收标准 (DoD)
 
+- [ ] Gate 2 最终回复另起一行给出 `[VERDICT] PASS`、`[VERDICT] FAIL` 或 `[VERDICT] ESCALATED`，与报告一致。
 - [ ] 未修改业务源码掩盖缺陷；Stage 6 漏测场景已补入 `03-test-cases.md`。
 - [ ] `05-qa-acceptance-report.md` 如实记录 `git diff` 核对结果、官方测试方式、真机/环境信息、分项实测证据、`temp_paths` 与结论。

@@ -13,24 +13,26 @@ Key v1.0.0 upgrades:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import fnmatch
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from workspace_audit import AuditError, changed_paths, snapshot
 from adapters import get_adapter
 from adapters.base import RETRY_SIGNAL_RE
 from probe_env import detect_online_devices, probe_baseline_tools
@@ -57,7 +59,7 @@ def _audit_id(value: Optional[str]) -> Optional[str]:
 
 
 def _emit(payload: Dict[str, Any]) -> None:
-    os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+    os.write(sys.stdout.fileno(), (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace"))
 
 
 def _append_history(path: Path, event: str, fields: Dict[str, Any]) -> None:
@@ -69,7 +71,7 @@ def _append_history(path: Path, event: str, fields: Dict[str, Any]) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags, 0o600)
     try:
-        os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+        os.write(fd, (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8", "backslashreplace"))
     finally:
         os.close(fd)
 
@@ -128,39 +130,28 @@ def _resolve_model_and_effort(
 def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> None:
     """Reuse a recorded sandbox for a Codex thread without granting full access."""
     latest = None
-    matched_thread = False
-    if history_path.is_file():
-        with history_path.open(encoding="utf-8", errors="replace") as history:
-            for line in history:
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if (
-                    not isinstance(row, dict)
-                    or row.get("event") != "finished"
-                    or row.get("preset") != "codex"
-                    or row.get("role") != args.role
-                    or args.resume != row.get("thread_id")
-                    or row.get("sandbox") not in SANDBOX_MODES
-                ):
-                    continue
-                matched_thread = True
-                if args.scope is None or row.get("scope") == args.scope:
-                    latest = row
-
-    if latest is None:
-        if matched_thread and args.sandbox is None:
-            raise ValueError("No sandbox recorded for this thread in the requested scope. Pass --sandbox explicitly.")
-        return
-
-    if args.scope is None and isinstance(latest.get("scope"), str):
-        args.scope = _audit_id(latest["scope"])
+    for row in _finished_rows(history_path):
+        if row.get("preset") == "codex" and row.get("thread_id") == args.resume:
+            latest = row
+    if latest is None or latest.get("role") != args.role:
+        raise ValueError("No matching Codex thread for this role and run. Start a new session.")
+    if args.scope is not None and args.scope != latest.get("scope"):
+        raise ValueError("Codex thread belongs to another scope. Start a new session.")
+    args.scope = latest.get("scope")
+    if latest.get("cwd") != args.workspace:
+        raise ValueError("Cannot match the recorded workspace to this thread. Start a new session.")
+    # Codex can retain prior writable roots on resume. Dropping a root requires a fresh thread.
+    old_roots = latest.get("extra_writable_roots")
+    if old_roots is None or set(old_roots) - set(args.extra_add_dir):
+        raise ValueError("Saved Codex roots cannot be reused with this scope. Start a new session.")
+    args.saved_roots = old_roots
+    if args.profile is None:
+        args.profile = latest.get("profile_applied")
     if args.sandbox is not None:
         return
-    if latest["sandbox"] == "danger-full-access":
+    if latest.get("sandbox") == "danger-full-access":
         raise ValueError("This thread used danger-full-access. Pass --sandbox danger-full-access explicitly if already approved for this scope.")
-    args.sandbox = latest["sandbox"]
+    args.sandbox = latest.get("sandbox")
 
 
 def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
@@ -170,8 +161,8 @@ def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
         return []
     try:
         data = json.loads(meta_p.read_text(encoding="utf-8"))
-    except Exception:
-        return []
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read workspace metadata: {meta_p}") from exc
     ws_obj = data.get("workspace") or {}
     root_path = Path(ws_obj.get("root_path") or workspace.parent).expanduser()
     repos = ws_obj.get("repos") or []
@@ -189,57 +180,8 @@ def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
             dp = Path(dep).expanduser()
             if not dp.is_absolute():
                 dp = (root_path / dp).resolve()
-            if dp.is_dir():
-                deps.append(str(dp))
+            deps.append(str(dp.resolve()))
     return deps
-
-
-def _git_dirty_paths(repo_dir: Path) -> Optional[Set[str]]:
-    """Return set of dirty paths in a Git repo via `git status --porcelain`, or None if not a git repo."""
-    if not repo_dir.is_dir():
-        return None
-    try:
-        res = subprocess.run(
-            ["git", "status", "--porcelain", "-uall"],
-            cwd=str(repo_dir),
-            stdin=subprocess.DEVNULL,
-            text=True,
-            capture_output=True,
-            timeout=6,
-        )
-        if res.returncode != 0:
-            return None
-        paths: Set[str] = set()
-        for ln in res.stdout.splitlines():
-            if len(ln) >= 4:
-                p = ln[3:].strip()
-                if " -> " in p:
-                    p = p.split(" -> ", 1)[1].strip()
-                paths.add(p.strip('"'))
-        return paths
-    except Exception:
-        return None
-
-
-def _load_baseline_dirty(run_dir: Path, workspace: Path) -> Set[str]:
-    meta_p = run_dir / "meta.json"
-    if not meta_p.is_file():
-        return set()
-    try:
-        data = json.loads(meta_p.read_text(encoding="utf-8"))
-        ws = data.get("workspace") or {}
-        bdf = ws.get("baseline_dirty_files")
-        if isinstance(bdf, list):
-            return {str(x) for x in bdf}
-        if isinstance(bdf, dict):
-            res: Set[str] = set()
-            for k, v in bdf.items():
-                if Path(k).expanduser().resolve() == workspace.resolve() and isinstance(v, list):
-                    res.update(str(x) for x in v)
-            return res
-    except Exception:
-        pass
-    return set()
 
 
 def _matches_any_glob(rel_path: str, globs: List[str]) -> bool:
@@ -251,9 +193,23 @@ def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Op
     shards_root = run_dir / "_tmp" / "shards"
     shards_root.mkdir(parents=True, exist_ok=True)
     shard_dir = shards_root / tag
+    if shard_dir.is_symlink() or shards_root.resolve() != shards_root:
+        return None, f"Shard path is a symbolic link: {shard_dir}"
     if shard_dir.exists():
-        shutil.rmtree(shard_dir, ignore_errors=True)
-    branch_name = f"rd-shard-{_sanitize_tag(tag)}-{int(time.time())}"
+        # Match the original repo's registered worktree and the branch minted for this tag.
+        records = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"],
+                                 cwd=workspace, capture_output=True, check=True).stdout
+        for record in records.split(b"\0\0"):
+            fields = dict(field.split(" ", 1) for field in os.fsdecode(record).split("\0") if " " in field)
+            branch = fields.get("branch", "").removeprefix("refs/heads/")
+            if (fields.get("worktree") == str(shard_dir)
+                    and re.fullmatch(rf"rd-shard-{re.escape(tag)}-[0-9]+", branch)
+                    and (shard_dir / ".git").is_file()
+                    and subprocess.run(["git", "-C", str(shard_dir), "symbolic-ref", "--short", "HEAD"],
+                                       text=True, capture_output=True).stdout.strip() == branch):
+                return shard_dir, branch
+        return None, f"Existing shard is not this repo's registered worktree: {shard_dir}"
+    branch_name = f"rd-shard-{tag}-{int(time.time())}"
     res = subprocess.run(
         ["git", "worktree", "add", "-b", branch_name, str(shard_dir), "HEAD"],
         cwd=str(workspace),
@@ -301,10 +257,10 @@ def run_status_report(run_dir: Path) -> int:
             if not isinstance(st, dict):
                 continue
             pid = st.get("pid")
-            alive = _pid_alive(pid) if st.get("state") == "running" else False
+            alive = _pid_alive(st.get("dispatcher_pid") or pid)
             started_ep = st.get("started_epoch")
             last_act_ep = st.get("last_activity_epoch") or started_ep
-            if st.get("state") == "running":
+            if st.get("state") in {"waiting", "running", "auditing"}:
                 if isinstance(started_ep, (int, float)):
                     st["elapsed_seconds"] = round(max(0.0, now_epoch - started_ep), 1)
                 if isinstance(last_act_ep, (int, float)):
@@ -313,7 +269,7 @@ def run_status_report(run_dir: Path) -> int:
                 if not alive:
                     st["state"] = "exited_unrecorded"
             officers.append(st)
-    running = [o for o in officers if o.get("state") == "running"]
+    running = [o for o in officers if o.get("state") in {"waiting", "running", "auditing"}]
     _emit({
         "event": "status_snapshot",
         "running_count": len(running),
@@ -335,6 +291,7 @@ def _wait_with_adapter(
     status_path: Optional[Path] = None,
     started_epoch: Optional[float] = None,
     stream_events: bool = True,
+    dispatch_id: Optional[str] = None,
 ) -> Tuple[int, bool, int, Optional[str]]:
     offset = 0
     result_seen_at: Optional[float] = None
@@ -361,6 +318,8 @@ def _wait_with_adapter(
             "role": role,
             "scope": scope,
             "preset": preset,
+            "dispatch_id": dispatch_id,
+            "dispatcher_pid": os.getpid(),
             "pid": proc.pid,
             "state": state,
             "started_epoch": round(t_start_epoch, 2),
@@ -440,7 +399,7 @@ def _wait_with_adapter(
         rc = proc.poll()
         _drain_lines()
         if rc is not None:
-            _flush_status("finished", exit_code=rc)
+            _flush_status("auditing", exit_code=rc)
             return rc, False, step_count, last_action
 
         if (time.monotonic() - last_status_flush) >= 5.0:
@@ -470,28 +429,29 @@ def _wait_with_adapter(
                     pass
             _drain_lines()
             final_rc = 1 if result_is_error else 0
-            _flush_status("finished", exit_code=final_rc)
+            _flush_status("auditing", exit_code=final_rc)
             return final_rc, True, step_count, last_action
 
         time.sleep(0.5)
 
 
-def _count_prior_resume_turns(history_path: Path, resume_id: Optional[str]) -> int:
-    target = _audit_id(resume_id)
-    if not target or not history_path.is_file():
-        return 0
-    finished_rows: List[Dict[str, Any]] = []
-    try:
-        with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
-            for raw in fh:
-                s = raw.strip()
-                if s.startswith("{"):
-                    ev = json.loads(s)
-                    if isinstance(ev, dict) and ev.get("event") == "finished":
-                        finished_rows.append(ev)
-    except Exception:
-        return 0
+def _finished_rows(history_path):
+    if history_path.is_file():
+        with history_path.open(encoding="utf-8", errors="replace") as history:
+            for line in history:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("event") == "finished":
+                    yield row
 
+
+def _prior_session_counts(history_path, resume_id):
+    target = _audit_id(resume_id)
+    if not target:
+        return 0, 0
+    finished_rows = list(_finished_rows(history_path))
     chain_ids = {target}
     changed = True
     while changed:
@@ -502,11 +462,9 @@ def _count_prior_resume_turns(history_path: Path, resume_id: Optional[str]) -> i
                 chain_ids |= row_ids
                 changed = True
 
-    return sum(
-        1
-        for ev in finished_rows
-        if ({ev.get("session_id"), ev.get("thread_id"), ev.get("resume")} - {None, ""}) & chain_ids
-    )
+    chain = [ev for ev in finished_rows if chain_ids.intersection(
+        (ev.get("session_id"), ev.get("thread_id"), ev.get("resume")))]
+    return len(chain), sum(ev.get("cycle_kind") == "heavy" and ev.get("exit_code") == 0 for ev in chain)
 
 
 def run_env_check(config_path: Path, extra_tools_args: List[str], check_devices: bool = False) -> int:
@@ -573,6 +531,7 @@ def build_command_for_role(
         readonly=readonly,
         extra_add_dirs=args.extra_add_dir,
         max_budget_usd=args.max_budget_usd,
+        extra_config={"output_last_message": args.final_file},
     )
     meta["routing_source"] = routing_source
     meta["tier"] = args.tier
@@ -591,6 +550,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--tag", help="Short label unique among concurrent launches in this run.")
     parser.add_argument("--scope", type=_record_label, help="Stable repo or platform scope across a session.")
     parser.add_argument("--task-id", type=_record_label, help="Optional Task ID from task-graph.json.")
+    parser.add_argument("--cycle-kind", choices=["heavy", "light"], help="Classify the work for session handoff accounting.")
     parser.add_argument("--tier", default=None, help="Routing tier key in default_routing (e.g. simple|standard|complex_plan|complex_impl|rework_polish).")
     parser.add_argument("--reason-code", type=_record_label, help="Optional retry reason or defect ID for dispatch-history.jsonl.")
     parser.add_argument("--escalation-reason", default=None, help="Reason when overriding baseline model/effort up or down.")
@@ -642,40 +602,61 @@ def main(argv: List[str] | None = None) -> int:
     run_dir = Path(args.run_dir).expanduser().resolve()
     prompt_file = Path(args.prompt_file).expanduser().resolve()
 
-    if not workspace.is_dir():
-        _emit({"event": "error", "message": f"Workspace directory does not exist: {workspace}"})
-        return 2
-    if not prompt_file.is_file():
-        _emit({"event": "error", "message": f"Prompt file does not exist: {prompt_file}"})
-        return 2
-
-    try:
-        role_cfg = _load_role_config(config_path, args.role)
-    except (FileNotFoundError, KeyError, ValueError) as exc:
-        _emit({"event": "error", "message": str(exc)})
-        return 2
-
-    readonly_deps = _resolve_readonly_deps(run_dir, workspace)
-    merged_extra: List[str] = list(args.extra_add_dir or [])
-    for dep_dir in readonly_deps:
-        if dep_dir not in merged_extra:
-            merged_extra.append(dep_dir)
-    raw_device_skill = (role_cfg.get("device_qa_skill") or "").strip()
-    if raw_device_skill:
-        dskill_path = Path(raw_device_skill).expanduser().resolve()
-        dskill_dir = str(dskill_path.parent if dskill_path.is_file() else dskill_path)
-        if Path(dskill_dir).is_dir() and dskill_dir not in merged_extra:
-            merged_extra.append(dskill_dir)
-    args.extra_add_dir = merged_extra
-
     tag = _sanitize_tag(args.tag)
+    if tag in {".", ".."}:
+        parser.error("Invalid dispatch tag")
+    tmp_dir = run_dir / "_tmp"
+    if args.dry_run:
+        return _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    with (tmp_dir / f"{tag}.lock").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _emit({"event": "error", "message": f"Dispatch tag {tag} is already active"})
+            return 2
+        return _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag)
+
+
+def _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag):
+    args.dispatch_id = uuid4().hex
+    try:
+        if not workspace.is_dir() or not prompt_file.is_file():
+            raise ValueError(f"Missing workspace or prompt: {workspace}, {prompt_file}")
+        role_cfg = _load_role_config(config_path, args.role)
+        return _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag)
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        result = {"dispatch_id": args.dispatch_id, "tag": tag, "role": args.role, "scope": args.scope,
+                  "state": "failed", "exit_code": 2, "audit_status": "unverified", "message": str(exc)}
+        if not args.dry_run:
+            _append_history(run_dir / "dispatch-history.jsonl", "finished", result)
+            _write_status_atomic(run_dir / "_tmp" / f"{tag}.status.json", result)
+        _emit({"event": "error", **result})
+        return 2
+
+
+def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
+    readonly_deps = _resolve_readonly_deps(run_dir, workspace)
+    protected = [Path(dep) for dep in readonly_deps]
+    device_skill = role_cfg.get("device_qa_skill")
+    if device_skill:
+        skill = Path(device_skill).expanduser().resolve()
+        protected.append(skill.parent if skill.is_file() else skill)
+    args.extra_add_dir = list(dict.fromkeys(str(Path(p).expanduser().resolve()) for p in args.extra_add_dir))
+    for writable in map(Path, args.extra_add_dir):
+        if any(writable == path or writable in path.parents or path in writable.parents for path in protected):
+            raise ValueError(f"Writable directory overlaps a read-only input: {writable}")
+    dispatch_id = args.dispatch_id
+    tmp_dir = run_dir / "_tmp"
+    args.final_file = tmp_dir / f"{tag}.{dispatch_id}.final.md"
     shard_branch: Optional[str] = None
     effective_workspace = workspace
-    if args.isolate_shard and not args.dry_run:
+    if args.isolate_shard and args.dry_run:
+        effective_workspace = tmp_dir / "shards" / tag
+    elif args.isolate_shard:
         shard_dir, shard_info = _create_shard_worktree(workspace, run_dir, tag)
         if shard_dir is None:
-            _emit({"event": "error", "message": f"Failed to isolate shard worktree: {shard_info}"})
-            return 2
+            raise ValueError(f"Failed to isolate shard worktree: {shard_info}")
         effective_workspace = shard_dir
         shard_branch = shard_info
 
@@ -686,21 +667,16 @@ def main(argv: List[str] | None = None) -> int:
 
     provider = _resolve_provider(role_cfg)
     if args.resume and provider == "codex":
-        try:
-            _resolve_resume_sandbox(args, history_path)
-        except ValueError as exc:
-            _emit({"event": "error", "message": str(exc)})
-            return 2
+        _resolve_resume_sandbox(args, history_path)
+    argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
+    if provider == "codex" and meta.get("profile_warning"):
+        raise ValueError(meta["profile_warning"])
+    if provider == "codex" and meta.get("sandbox") == "workspace-write":
+        for writable in (effective_workspace, run_dir):
+            if any(writable == path or writable in path.parents or path in writable.parents for path in protected):
+                raise ValueError(f"Codex work root overlaps a read-only input: {writable}")
 
-    try:
-        argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
-    except ValueError as exc:
-        _emit({"event": "error", "message": str(exc)})
-        return 2
-
-    tmp_dir = run_dir / "_tmp"
     log_path = tmp_dir / f"{tag}.jsonl"
-    pid_path = tmp_dir / f"{tag}.pid"
     status_path = tmp_dir / f"{tag}.status.json"
 
     if args.dry_run:
@@ -712,32 +688,18 @@ def main(argv: List[str] | None = None) -> int:
             "task_id": args.task_id,
             "cwd": str(effective_workspace),
             "log_path": str(log_path),
-            "pid_file": str(pid_path),
+            "pid_file": str(tmp_dir / f"{tag}.pid"),
             "argv": redacted,
             "readonly_deps": readonly_deps,
             **meta,
         })
         return 0
 
-    if not shutil.which(argv_cmd[0]):
-        _emit({
-            "event": "missing_tool",
-            "tool": argv_cmd[0],
-            "role": args.role,
-            "message": f"Required CLI executable '{argv_cmd[0]}' was not found on PATH.",
-        })
-        return 127
-
-    # Pre-dispatch dirty snapshots (main workspace + readonly_deps)
-    pre_ws_dirty = _git_dirty_paths(effective_workspace)
-    baseline_dirty = _load_baseline_dirty(run_dir, workspace)
-    pre_deps_dirty: Dict[str, Optional[Set[str]]] = {
-        dep: _git_dirty_paths(Path(dep)) for dep in readonly_deps
-    }
-
-    tmp_dir.mkdir(parents=True, exist_ok=True)
     dispatch = {
-        "dispatch_id": uuid4().hex,
+        "dispatch_id": dispatch_id,
+        "cwd": str(effective_workspace),
+        "extra_writable_roots": args.extra_add_dir if meta.get("sandbox") == "workspace-write" else getattr(args, "saved_roots", []),
+        "cycle_kind": args.cycle_kind,
         "role": args.role,
         "tag": tag,
         "scope": args.scope,
@@ -756,16 +718,55 @@ def main(argv: List[str] | None = None) -> int:
         "shard_branch": shard_branch,
     }
 
-    t0 = time.monotonic()
     t0_epoch = time.time()
+    # Cooperating dispatchers serialize writes to this checkout; authorized shards have distinct roots.
+    top = subprocess.run(["git", "-C", str(effective_workspace), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    lock_root = top.stdout.rstrip("\n") if top.returncode == 0 else effective_workspace
+    repo_fd = os.open(lock_root, os.O_RDONLY)
+    try:
+        _write_status_atomic(status_path, {**dispatch, "state": "waiting", "dispatcher_pid": os.getpid(),
+                                           "started_epoch": t0_epoch})
+        fcntl.flock(repo_fd, fcntl.LOCK_SH if meta.get("readonly") else fcntl.LOCK_EX)
+        return _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch)
+    finally:
+        os.close(repo_fd)
+
+
+def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
+    tag = dispatch["tag"]
+    effective_workspace = Path(dispatch["cwd"])
+    run_dir = Path(args.run_dir)
+    tmp_dir = run_dir / "_tmp"
+    history_path = run_dir / "dispatch-history.jsonl"
+    log_path = tmp_dir / f"{tag}.jsonl"
+    status_path = tmp_dir / f"{tag}.status.json"
+    dispatch_id = dispatch["dispatch_id"]
+    provider = meta["preset"]
+    shard_branch = dispatch["shard_branch"]
+    t0 = time.monotonic()
     launch_error = None
     reaped_after_result = False
     step_count = 0
-    last_action: Optional[str] = None
-
+    last_action = None
+    _append_history(history_path, "started", dispatch)
+    base_status = {**dispatch, "dispatcher_pid": os.getpid(), "started_epoch": t0_epoch}
+    _write_status_atomic(status_path, {**base_status, "state": "running"})
+    # The stable last-message alias may belong to an earlier attempt with the same tag.
+    alias = tmp_dir / f"{tag}.last.md"
+    alias.unlink(missing_ok=True)
+    before = {}
+    violations = []
+    audit_available = False
     with log_path.open("wb") as log_fh:
-        _append_history(history_path, "started", dispatch)
         try:
+            for repo in [effective_workspace, *map(Path, readonly_deps)]:
+                state = snapshot(repo)
+                if state is None and (repo != effective_workspace or args.allowed_paths or meta.get("readonly")):
+                    raise AuditError(f"Cannot audit non-Git directory: {repo}")
+                if state is not None:
+                    before[repo] = state
+            audit_available = bool(before)
             proc = subprocess.Popen(
                 argv_cmd,
                 cwd=str(effective_workspace),
@@ -775,11 +776,15 @@ def main(argv: List[str] | None = None) -> int:
                 close_fds=True,
                 start_new_session=True,
             )
+        except AuditError as exc:
+            launch_error = str(exc)
+            violations.append({"type": "audit_unavailable", "detail": launch_error})
+            rc = 2
         except OSError as exc:
             launch_error = str(exc)
-            rc = 126
+            rc = 127 if isinstance(exc, FileNotFoundError) else 126
         else:
-            pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+            (tmp_dir / f"{tag}.pid").write_text(f"{proc.pid}\n", encoding="utf-8")
             _emit({
                 "event": "started",
                 "role": args.role,
@@ -789,7 +794,7 @@ def main(argv: List[str] | None = None) -> int:
                 "cwd": str(effective_workspace),
                 "shard_branch": shard_branch,
                 "log_path": str(log_path),
-                "pid_file": str(pid_path),
+                "pid_file": str(tmp_dir / f"{tag}.pid"),
                 "status_file": str(status_path),
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
@@ -805,91 +810,89 @@ def main(argv: List[str] | None = None) -> int:
                 status_path=status_path,
                 started_epoch=t0_epoch,
                 stream_events=True,
+                dispatch_id=dispatch_id,
             )
 
-    # Post-dispatch safety audits: readonly_deps + allowed_paths + readonly role
-    violations: List[Dict[str, Any]] = []
-    post_ws_dirty = _git_dirty_paths(effective_workspace)
-    new_ws_dirty: List[str] = []
-    if post_ws_dirty is not None and pre_ws_dirty is not None:
-        new_ws_dirty = sorted(post_ws_dirty - pre_ws_dirty - baseline_dirty)
-        if meta.get("readonly") and new_ws_dirty:
-            violations.append({"type": "readonly_role_mutated", "repo": str(effective_workspace), "files": new_ws_dirty})
-        allowed_globs: List[str] = []
-        for raw_pat in args.allowed_paths or []:
-            allowed_globs.extend(x.strip() for x in raw_pat.split(",") if x.strip())
-        if allowed_globs and new_ws_dirty:
-            oob = [f for f in new_ws_dirty if not _matches_any_glob(f, allowed_globs)]
-            if oob:
-                violations.append({"type": "out_of_scope_write", "allowed_paths": allowed_globs, "files": oob})
-
-    for dep, pre_set in pre_deps_dirty.items():
-        if pre_set is None:
-            continue
-        post_set = _git_dirty_paths(Path(dep))
-        if post_set is not None:
-            mutated = sorted(post_set - pre_set)
-            if mutated:
-                violations.append({"type": "readonly_dep_mutated", "repo": dep, "files": mutated})
-
-    prior_turns = _count_prior_resume_turns(history_path, args.resume)
-    turn_index = prior_turns + 1
-    session_or_thread, last_milestone, last_message, usage_summary = adapter.summarize_log(log_path)
-    session_id = session_or_thread if provider in {"claude", "agy"} else None
-    thread_id = session_or_thread if provider == "codex" else None
-
-    last_msg_path: Optional[Path] = None
-    if last_message:
-        last_msg_path = tmp_dir / f"{tag}.last.md"
+    process_exit_code = None if launch_error else proc.returncode
+    new_ws_dirty = []
+    allowed_globs = [pat.strip() for value in args.allowed_paths for pat in value.split(",") if pat.strip()]
+    for repo, baseline in before.items():
         try:
-            last_msg_path.write_text(last_message + "\n", encoding="utf-8")
-        except OSError:
-            last_msg_path = None
+            after = snapshot(repo)
+            if after is None:
+                raise AuditError(f"Git worktree disappeared: {repo}")
+            changes = changed_paths(baseline, after)
+        except AuditError as exc:
+            violations.append({"type": "audit_unavailable", "repo": str(repo), "detail": str(exc)})
+            continue
+        if repo != effective_workspace:
+            if changes:
+                violations.append({"type": "readonly_dep_mutated", "repo": str(repo), "files": changes})
+            continue
+        new_ws_dirty = changes
+        if meta.get("readonly") and changes:
+            violations.append({"type": "readonly_role_mutated", "repo": str(repo), "files": changes})
+        if allowed_globs:
+            outside = [path for path in changes if not _matches_any_glob(path, allowed_globs)]
+            if outside:
+                violations.append({"type": "out_of_scope_write", "allowed_paths": allowed_globs, "files": outside})
 
+    prior_turns, prior_heavy = _prior_session_counts(history_path, args.resume)
+    turn_status = None
+    if provider == "codex":
+        session_or_thread, last_milestone, last_message, usage_summary, turn_status = adapter.read_result(
+            log_path, args.final_file)
+        if turn_status != "completed" or not last_message:
+            rc = rc or 1
+        if rc:
+            last_message = None
+    else:
+        session_or_thread, last_milestone, last_message, usage_summary = adapter.summarize_log(log_path)
+
+    last_msg_path = None
+    if last_message:
+        alias.write_text(last_message + "\n", encoding="utf-8")
+        last_msg_path = args.final_file if provider == "codex" else alias
+    if violations:
+        rc = rc or 1
+    heavy_cycles = prior_heavy + int(args.cycle_kind == "heavy" and rc == 0)
     elapsed = round(time.monotonic() - t0, 2)
     cache_read = (usage_summary or {}).get("cache_read_tokens") or 0
-    recommend_fresh = bool(args.resume and turn_index >= 4) or bool(cache_read >= 4_000_000)
-
-    _append_history(history_path, "finished", {
+    # Only a role's explicit final verdict can describe business acceptance.
+    verdict = None
+    if last_message and rc == 0:
+        verdict_line = re.search(r"(?m)^\[VERDICT\] (PASS|FAIL|ESCALATED|CHANGES_REQUESTED)\s*$", last_message)
+        if verdict_line:
+            verdict = verdict_line.group(1)
+    result = {
         **dispatch,
         "exit_code": rc,
+        "process_exit_code": process_exit_code,
+        "audit_status": "failed" if violations else ("passed" if audit_available else "not_applicable"),
+        "turn_status": turn_status,
+        "business_verdict": verdict,
         "elapsed_seconds": elapsed,
-        "session_id": _audit_id(session_id),
-        "thread_id": _audit_id(thread_id),
+        "session_id": _audit_id(session_or_thread) if provider in {"claude", "agy"} else None,
+        "thread_id": _audit_id(session_or_thread) if provider == "codex" else None,
         "reaped_after_result": reaped_after_result,
-        "turn_index": turn_index,
+        "turn_index": prior_turns + 1,
+        "heavy_cycles": heavy_cycles,
+        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= 4_000_000,
         "usage": usage_summary,
-        "violations": violations or None,
-    })
-
-    if launch_error is not None:
-        _emit({"event": "error", "message": launch_error})
-        return rc
-
-    _emit({
-        "event": "finished",
-        "role": args.role,
-        "tag": tag,
-        "task_id": args.task_id,
-        "exit_code": rc,
-        "elapsed_seconds": elapsed,
-        "session_id": session_id,
-        "thread_id": thread_id,
-        "last_milestone": last_milestone,
-        "last_message_file": str(last_msg_path) if last_msg_path else None,
-        "last_message_preview": last_message[:400] if last_message else None,
-        "usage": usage_summary,
-        "step_count": step_count,
-        "last_action": last_action,
-        "turn_index": turn_index,
-        "recommend_fresh_session": recommend_fresh,
-        "reaped_after_result": reaped_after_result,
-        "new_dirty_files": new_ws_dirty,
         "violations": violations,
-        "shard_workspace": str(effective_workspace) if shard_branch else None,
-        "shard_branch": shard_branch,
-        "log_path": str(log_path),
-        "dispatch_id": dispatch["dispatch_id"],
+        "last_message_file": str(last_msg_path) if last_msg_path else None,
+    }
+    if launch_error:
+        result["message"] = launch_error
+    _append_history(history_path, "finished", result)
+    final_state = "failed" if rc else "finished"
+    _write_status_atomic(status_path, {**base_status, **result, "state": final_state, "step_count": step_count,
+                                       "last_action": last_action, "last_milestone": last_milestone})
+    _emit({
+        **result, "event": "finished", "state": final_state,
+        "last_milestone": last_milestone, "last_message_preview": last_message[:400] if last_message else None,
+        "step_count": step_count, "last_action": last_action, "new_dirty_files": new_ws_dirty,
+        "shard_workspace": str(effective_workspace) if shard_branch else None, "log_path": str(log_path),
     })
     return rc
 

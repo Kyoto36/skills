@@ -12,7 +12,7 @@ description: >-
 
 # 三司会审 (`requirement-delivery` v1.0.0)
 
-> **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until Stage 7 sets `meta.json` `completed` or user cancels (`aborted`).
+> **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until the applicable final gate sets `meta.json` `completed` or user cancels (`aborted`).
 
 Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for `bugfix`/`feature_lite`):
 **【枢密司】** (`orchestrator`, host PMO/DAG/fences) · **【筹谋司】** (`requirement_officer`) · **【绘卷司】** (`design_officer`, autonomous design & Design QA) · **【工造司】** (`tech_officer`) · **【御史司】** (`review_officer`, strict `readonly=true` pre-QA Diff gate) · **【督察司】** (`qa_officer`).
@@ -27,7 +27,7 @@ Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for
    - For `custom_agent`/`prompt_role`, use native subagents per [session-runtime.md](./references/session-runtime.md) (set `EnableWriteTools=False` for readonly roles, monitor `transcript.jsonl` `cache_read_tokens >= 160K`, run post-turn `git status` across `readonly_deps`).
    - **Officer Minimal Context & Fixed Prefix**: Never let officers read `SKILL.md` or workflow docs; place `roles/*.md` + `01-delivery-brief.md` first and put Task/Diff/Target Lines at the very end to maximize Prefix Cache.
    - **Heavy-Cycle Relay (Not Blind Message Counting)**: Light clarifications (`0` weight) do not consume session budget; after **`3` heavy cycles** (or CLI `4M` / subagent `160K` cache thresholds), relay at a steady checkpoint with a 3-part handoff **including falsified paths (negative knowledge)**.
-3. **Path Fence, `readonly_deps` & No Auto-Commit**: Concurrent same-repo shards MUST use isolated worktrees (`--isolate-shard` or `Workspace="branch"`). Keep repos uncommitted through Stage 6; commit only after Gate 4 approval.
+3. **Path Fence, `readonly_deps` & No Auto-Commit**: Serialize writes to the same repository in the current checkout. Use isolated shards only when the user explicitly requests worktrees. Keep repos uncommitted through Stage 6; commit only after Gate 4 approval.
 4. **Figma**: Prioritize `FIGMA_TOKEN` + REST API (never print/log/persist token); browser fallback read-only.
 
 ## 1. Config & Artifacts
@@ -40,10 +40,10 @@ Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for
 | Stage | Owner | Action | Load On Demand |
 | :--- | :--- | :--- | :--- |
 | **0** | 枢密司 | `probe_env.py --devices`, classify `scenario_type`, scan multi-repo `git status`, init `meta.json`. | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) · [artifact-layout.md](./references/artifact-layout.md) |
-| **1 / 1.5** | 筹谋司 & 绘卷司 | `bugfix`/`tech_refactor` skip `doc_output_skill` & Demo; one-liner w/ major UI (no Figma) delegates sole Demo + Tokens to **绘卷司** -> Gate 1.5 -> 筹谋司 generates PRD; Figma inputs **never redraw Demo** (optional Tokens/edge-state supplement only). | [role-dispatch.md](./references/role-dispatch.md) · [requirement-officer.md](./roles/requirement-officer.md) · [design-officer.md](./roles/design-officer.md) |
-| **2** | **User (Gate 1)** | Approve PRD/Demo, workspace/shards, exact officer models (`auto_with_baseline`) & test prerequisites (`spec_only`/`ui_design_only` close here; PM wait -> `paused`). | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) |
+| **1 / 1.5** | 筹谋司 & 绘卷司 | `bugfix`/`tech_refactor` skip `doc_output_skill` & Demo; one-liner w/ major UI (no Figma) delegates sole Demo + Tokens to **绘卷司** -> Gate 1.5 (close `ui_design_only` here) -> 筹谋司 generates PRD for continuing runs; Figma inputs **never redraw Demo** (optional Tokens/edge-state supplement only). | [role-dispatch.md](./references/role-dispatch.md) · [requirement-officer.md](./roles/requirement-officer.md) · [design-officer.md](./roles/design-officer.md) |
+| **2** | **User (Gate 1)** | Approve PRD/Demo, workspace/shards, exact officer models (`auto_with_baseline`) & test prerequisites (`spec_only` closes here; PM wait -> `paused`). | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) |
 | **3** | 工造司 & 督察司 | Freeze `02d-interface-contract.md` if cross-end; build `task-graph.json` (`task_graph.py`) for multi-module work; 督察司 delivers 1–3 high-risk assertions first, then `03-test-cases.md`. | [role-dispatch.md](./references/role-dispatch.md) · [cli-runtime.md](./references/cli-runtime.md) / [session-runtime.md](./references/session-runtime.md) |
-| **4 / 4R** | 工造司 -> **御史司** | 工造司 implements within `allowed_paths` (`--isolate-shard` if concurrent), logs to `_tmp/*.log`, passes `verify_cmd`; **御史司 (`readonly=true`)** audits `git diff` -> `04r-code-review.md` before slow device QA. | [tech-officer.md](./roles/tech-officer.md) · [review-officer.md](./roles/review-officer.md) |
+| **4 / 4R** | 工造司 -> **御史司** | 工造司 implements within `allowed_paths` (same-repo writes serial unless worktrees requested), logs to `_tmp/*.log`, passes `verify_cmd`; **御史司 (`readonly=true`)** audits `git diff` -> `04r-code-review.md` before slow device QA. | [tech-officer.md](./roles/tech-officer.md) · [review-officer.md](./roles/review-officer.md) |
 | **5** | 督察司 **(Gate 2)** | **Diff-first** official real-device/auto QA (`device_qa_skill`); logs sampled, screenshots -> `evidence/`, `05-qa-acceptance-report.md`; dynamic model escalation/downgrade on rework. | [qa-officer.md](./roles/qa-officer.md) · [verification-matrix.md](./references/verification-matrix.md) |
 | **6** | 筹谋司 & 绘卷司 **(Gate 3)** | Verify AC (`06-requirement-acceptance.md`) + Design QA against `evidence/` & Tokens; sync Demo + regen doc if changed. | [requirement-officer.md](./roles/requirement-officer.md) · [design-officer.md](./roles/design-officer.md) |
-| **7** | **User (Gate 4)** -> 枢密司 | Present `01`–`06`, diffs & cleanup list; after confirm: `git commit`, 3-Layer Cleanup (`completed` / `aborted`). | [workflow-state-machine.md](./references/workflow-state-machine.md) |
+| **7** | **User (Gate 4)** -> 枢密司 | Present `01`–`06`, diffs & cleanup list; record authorized commits and per-item evidence in `meta.json.verification.items` before 3-Layer Cleanup (`completed` / `aborted`). | [workflow-state-machine.md](./references/workflow-state-machine.md) |
