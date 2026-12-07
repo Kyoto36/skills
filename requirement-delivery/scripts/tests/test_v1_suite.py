@@ -388,6 +388,78 @@ class DispatchFenceAndRoutingTests(unittest.TestCase):
             state, _ = split_changes(changed_paths(after_branch, snapshot(repo)))
             self.assertIn("<git:stash>", state)
 
+    def test_repo_readonly_bypasses_writer_lock_and_cleans_ro_view(self) -> None:
+        """--repo-readonly runs in an ephemeral detached worktree even while LOCK_EX is held on the main checkout."""
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "app"
+            run_dir = root / "run"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            self._init_git_repo(ws)
+
+            fake_cli = root / "doc-writer"
+            fake_cli.write_text(
+                f"""#!/usr/bin/env python3
+import os, pathlib
+# Must be able to write to run_dir while reading from detached ro-view
+assert os.path.isfile("src/main.py")
+pathlib.Path({str(run_dir)!r}, "03-test-cases.md").write_text("# cases\\n", encoding="utf-8")
+print("[MILESTONE] Stage 3B: cases ready")
+""",
+                encoding="utf-8",
+            )
+            fake_cli.chmod(0o755)
+            cfg_path = root / "roles.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "schema_version": "1.0.0",
+                    "roles": {
+                        "qa_officer": {
+                            "binding_type": "cli_tool",
+                            "provider": "custom",
+                            "base_command": str(fake_cli),
+                            "selection_mode": "auto_with_baseline",
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            prompt_p = root / "p.txt"
+            prompt_p.write_text("write test cases", encoding="utf-8")
+
+            # Hold LOCK_EX on the main checkout to simulate an active Stage 4 writer!
+            lock_fd = os.open(ws, os.O_RDONLY)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                res = subprocess.run(
+                    [
+                        sys.executable, str(SCRIPTS_DIR / "dispatch_officer.py"),
+                        "--config", str(cfg_path),
+                        "--role", "qa_officer",
+                        "--tag", "stage3b-parallel",
+                        "--repo-readonly",
+                        "--workspace", str(ws),
+                        "--run-dir", str(run_dir),
+                        "--prompt-file", str(prompt_p),
+                    ],
+                    text=True, capture_output=True, timeout=15, check=True,
+                )
+            finally:
+                os.close(lock_fd)
+
+            fin = json.loads(res.stdout.strip().splitlines()[-1])
+            self.assertEqual(fin["exit_code"], 0)
+            self.assertTrue(fin["repo_readonly"])
+            self.assertTrue(fin["ro_view_path"])
+            self.assertEqual(fin["violations"], [])
+            # Artifact written & ephemeral detached worktree cleaned up
+            self.assertTrue((run_dir / "03-test-cases.md").is_file())
+            self.assertFalse(Path(fin["ro_view_path"]).exists())
+            wt_list = subprocess.run(["git", "-C", str(ws), "worktree", "list"], text=True, capture_output=True, check=True).stdout
+            self.assertNotIn("ro-views", wt_list)
+
     def test_dynamic_routing_and_fence_violations(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

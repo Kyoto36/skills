@@ -231,6 +231,81 @@ def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Op
     return shard_dir, branch_name
 
 
+def _create_ro_worktree(workspace: Path, run_dir: Path, tag: str) -> Optional[Path]:
+    """Create an ephemeral detached read-only worktree at HEAD under `<run_dir>/_tmp/ro-views/<tag>`."""
+    top = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "--show-toplevel"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    if top.returncode != 0:
+        return None
+    repo_root = Path(top.stdout.strip())
+    head_ok = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--verify", "HEAD"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    if head_ok.returncode != 0:
+        return None
+    views_root = run_dir / "_tmp" / "ro-views"
+    views_root.mkdir(parents=True, exist_ok=True)
+    view_dir = views_root / f"{tag}-{uuid4().hex[:8]}"
+    res = subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "add", "--detach", str(view_dir), "HEAD"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    if res.returncode != 0:
+        return None
+    # Preserve relative subdirectory if workspace was a subdir of repo_root
+    try:
+        rel = workspace.resolve().relative_to(repo_root.resolve())
+        return (view_dir / rel) if str(rel) != "." else view_dir
+    except ValueError:
+        return view_dir
+
+
+def _remove_ro_worktree(workspace: Path, view_dir: Path) -> None:
+    """Cleanly remove an ephemeral detached read-only worktree."""
+    top = subprocess.run(
+        ["git", "-C", str(workspace), "rev-parse", "--show-toplevel"],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+    repo_root = Path(top.stdout.strip()) if top.returncode == 0 else workspace
+    # Find the worktree root under ro-views/<name>
+    wt_root = view_dir
+    for parent in [view_dir, *view_dir.parents]:
+        if parent.parent.name == "ro-views":
+            wt_root = parent
+            break
+    subprocess.run(
+        ["git", "-C", str(repo_root), "worktree", "remove", "--force", str(wt_root)],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+    if wt_root.exists():
+        shutil.rmtree(wt_root, ignore_errors=True)
+        subprocess.run(
+            ["git", "-C", str(repo_root), "worktree", "prune"],
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+
+
 def _pid_alive(pid: Optional[int]) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -607,6 +682,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=80, help="Hard per-dispatch tool-step cap to prevent runaway token burn (default: 80; 0 disables).")
     parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence where supported.")
     parser.add_argument("--readonly", action="store_true", help="Enforce strict read-only mode (auto-enabled when role_cfg.readonly is true).")
+    parser.add_argument("--repo-readonly", action="store_true", help="Keep <run_dir> writable while treating the code repo as read-only via an ephemeral detached worktree (eliminates Stage 3A/3B/4 lock contention).")
     parser.add_argument("--allowed-paths", action="append", default=[], help="Comma-separated or repeatable glob patterns for write fence audit.")
     parser.add_argument("--isolate-shard", action="store_true", help="Create an isolated git worktree under <run_dir>/_tmp/shards/<tag>.")
     parser.add_argument("--sandbox", choices=SANDBOX_MODES, help="Codex sandbox for new or resumed session.")
@@ -693,7 +769,11 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
     tmp_dir = run_dir / "_tmp"
     args.final_file = tmp_dir / f"{tag}.{dispatch_id}.final.md"
     shard_branch: Optional[str] = None
+    ro_view_dir: Optional[Path] = None
     effective_workspace = workspace
+    repo_readonly = bool(getattr(args, "repo_readonly", False))
+    strict_readonly = bool(args.readonly or role_cfg.get("readonly", False))
+
     if args.isolate_shard and args.dry_run:
         effective_workspace = tmp_dir / "shards" / tag
     elif args.isolate_shard:
@@ -702,6 +782,12 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
             raise ValueError(f"Failed to isolate shard worktree: {shard_info}")
         effective_workspace = shard_dir
         shard_branch = shard_info
+    elif repo_readonly and not strict_readonly and not args.resume and not args.dry_run:
+        # Ephemeral detached worktree at HEAD lets Stage 1/3A/3B write artifacts to <run_dir>
+        # in full parallel with Stage 4 writers without acquiring any lock on the main checkout.
+        ro_view_dir = _create_ro_worktree(workspace, run_dir, tag)
+        if ro_view_dir is not None:
+            effective_workspace = ro_view_dir
 
     args.workspace = str(effective_workspace)
     args.run_dir = str(run_dir)
@@ -710,76 +796,84 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
     prompt_text = prompt_file.read_text(encoding="utf-8")
     history_path = run_dir / "dispatch-history.jsonl"
 
-    provider = _resolve_provider(role_cfg)
-    if args.resume and provider == "codex":
-        _resolve_resume_sandbox(args, history_path)
-    argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
-    if provider == "codex" and meta.get("profile_warning"):
-        raise ValueError(meta["profile_warning"])
-    if provider == "codex" and meta.get("sandbox") == "workspace-write":
-        for writable in (effective_workspace, run_dir):
-            if any(writable == path or writable in path.parents or path in writable.parents for path in protected):
-                raise ValueError(f"Codex work root overlaps a read-only input: {writable}")
+    try:
+        provider = _resolve_provider(role_cfg)
+        if args.resume and provider == "codex":
+            _resolve_resume_sandbox(args, history_path)
+        argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
+        meta["repo_readonly"] = bool(repo_readonly or strict_readonly)
+        if provider == "codex" and meta.get("profile_warning"):
+            raise ValueError(meta["profile_warning"])
+        if provider == "codex" and meta.get("sandbox") == "workspace-write":
+            for writable in (effective_workspace, run_dir):
+                if any(writable == path or writable in path.parents or path in writable.parents for path in protected):
+                    raise ValueError(f"Codex work root overlaps a read-only input: {writable}")
 
-    log_path = tmp_dir / f"{tag}.jsonl"
-    status_path = tmp_dir / f"{tag}.status.json"
+        log_path = tmp_dir / f"{tag}.jsonl"
+        status_path = tmp_dir / f"{tag}.status.json"
 
-    if args.dry_run:
-        marker = f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"
-        if meta.get("prompt_via_stdin"):
-            redacted = argv_cmd + [f"<STDIN {marker}>"]
-        else:
-            redacted = argv_cmd[:-1] + [marker]
-        _emit({
-            "event": "dry_run",
+        if args.dry_run:
+            marker = f"<PROMPT:{len(prompt_text)} chars from {prompt_file.name}>"
+            if meta.get("prompt_via_stdin"):
+                redacted = argv_cmd + [f"<STDIN {marker}>"]
+            else:
+                redacted = argv_cmd[:-1] + [marker]
+            _emit({
+                "event": "dry_run",
+                "role": args.role,
+                "tag": tag,
+                "task_id": args.task_id,
+                "cwd": str(effective_workspace),
+                "log_path": str(log_path),
+                "pid_file": str(tmp_dir / f"{tag}.pid"),
+                "argv": redacted,
+                "readonly_deps": readonly_deps,
+                **meta,
+            })
+            return 0
+
+        dispatch = {
+            "dispatch_id": dispatch_id,
+            "cwd": str(effective_workspace),
+            "extra_writable_roots": args.extra_add_dir if meta.get("sandbox") == "workspace-write" else getattr(args, "saved_roots", []),
+            "cycle_kind": args.cycle_kind,
             "role": args.role,
             "tag": tag,
+            "scope": args.scope,
             "task_id": args.task_id,
-            "cwd": str(effective_workspace),
-            "log_path": str(log_path),
-            "pid_file": str(tmp_dir / f"{tag}.pid"),
-            "argv": redacted,
-            "readonly_deps": readonly_deps,
-            **meta,
-        })
-        return 0
+            "tier": args.tier,
+            "reason_code": args.reason_code,
+            "escalation_reason": args.escalation_reason,
+            "preset": meta["preset"],
+            "model_applied": meta.get("model_applied"),
+            "effort": meta.get("effort"),
+            "routing_source": meta.get("routing_source"),
+            "resume": _audit_id(args.resume),
+            "profile_applied": _audit_id(meta.get("profile_applied")),
+            "sandbox": meta.get("sandbox"),
+            "readonly": bool(meta.get("readonly")),
+            "repo_readonly": bool(meta.get("repo_readonly")),
+            "ro_view_path": str(ro_view_dir) if ro_view_dir else None,
+            "shard_branch": shard_branch,
+        }
 
-    dispatch = {
-        "dispatch_id": dispatch_id,
-        "cwd": str(effective_workspace),
-        "extra_writable_roots": args.extra_add_dir if meta.get("sandbox") == "workspace-write" else getattr(args, "saved_roots", []),
-        "cycle_kind": args.cycle_kind,
-        "role": args.role,
-        "tag": tag,
-        "scope": args.scope,
-        "task_id": args.task_id,
-        "tier": args.tier,
-        "reason_code": args.reason_code,
-        "escalation_reason": args.escalation_reason,
-        "preset": meta["preset"],
-        "model_applied": meta.get("model_applied"),
-        "effort": meta.get("effort"),
-        "routing_source": meta.get("routing_source"),
-        "resume": _audit_id(args.resume),
-        "profile_applied": _audit_id(meta.get("profile_applied")),
-        "sandbox": meta.get("sandbox"),
-        "readonly": bool(meta.get("readonly")),
-        "shard_branch": shard_branch,
-    }
-
-    t0_epoch = time.time()
-    # Cooperating dispatchers serialize writes to this checkout; authorized shards have distinct roots.
-    top = subprocess.run(["git", "-C", str(effective_workspace), "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True)
-    lock_root = top.stdout.rstrip("\n") if top.returncode == 0 else effective_workspace
-    repo_fd = os.open(lock_root, os.O_RDONLY)
-    try:
-        _write_status_atomic(status_path, {**dispatch, "state": "waiting", "dispatcher_pid": os.getpid(),
-                                           "started_epoch": t0_epoch})
-        fcntl.flock(repo_fd, fcntl.LOCK_SH if meta.get("readonly") else fcntl.LOCK_EX)
-        return _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch)
+        t0_epoch = time.time()
+        # Cooperating dispatchers serialize writes to this checkout; authorized shards and ro-views have distinct roots.
+        top = subprocess.run(["git", "-C", str(effective_workspace), "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True)
+        lock_root = top.stdout.rstrip("\n") if top.returncode == 0 else effective_workspace
+        repo_fd = os.open(lock_root, os.O_RDONLY)
+        try:
+            _write_status_atomic(status_path, {**dispatch, "state": "waiting", "dispatcher_pid": os.getpid(),
+                                               "started_epoch": t0_epoch})
+            lock_mode = fcntl.LOCK_SH if meta.get("repo_readonly") else fcntl.LOCK_EX
+            fcntl.flock(repo_fd, lock_mode)
+            return _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch)
+        finally:
+            os.close(repo_fd)
     finally:
-        os.close(repo_fd)
+        if ro_view_dir is not None:
+            _remove_ro_worktree(workspace, ro_view_dir)
 
 
 def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
@@ -904,7 +998,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         if git_state:
             violations.append({"type": "git_state_mutated", "repo": str(repo), "git_state": git_state,
                                "detail": "Officer committed, switched branch or stashed; commits are the user's call at Gate 4."})
-        if meta.get("readonly") and changes:
+        if (meta.get("readonly") or meta.get("repo_readonly")) and changes:
             violations.append({"type": "readonly_role_mutated", "repo": str(repo), "files": changes})
         if allowed_globs:
             outside = [path for path in changes if not _matches_any_glob(path, allowed_globs)]

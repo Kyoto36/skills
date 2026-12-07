@@ -17,7 +17,7 @@
 # 1. 派发 1~N 路外部 CLI（后台并发启动，不阻塞主控）
 python3 <skill_dir>/scripts/dispatch_officer.py \
   --role <role_id> --tag <tag> --scope <scope> --tier <simple|standard|complex_plan|complex_impl|rework_polish> \
-  [--cycle-kind <heavy|light>] [--task-id <T-01>] [--max-steps 80] [--allowed-paths "lib/foo/**,test/foo/**"] [--isolate-shard] \
+  [--cycle-kind <heavy|light>] [--task-id <T-01>] [--max-steps 80] [--repo-readonly] [--allowed-paths "lib/foo/**,test/foo/**"] [--isolate-shard] \
   [--model <exact_override>] [--effort <level>] [--escalation-reason "<why>"] \
   --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt"
 
@@ -25,7 +25,10 @@ python3 <skill_dir>/scripts/dispatch_officer.py \
 python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"
 ```
 
-- **双防线收尾审计**：`dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容、Git 索引，**以及 `HEAD` / 当前分支 / `refs/stash`**；若 `readonly_deps` 被改、`readonly` 角色改了文件、官署偷跑提交或切分支（`git_state_mutated`）、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。**提交留在 Gate 4 由用户授权，官署一律不提交。**
+- **双防线收尾审计与读写锁零互斥（`--repo-readonly`）**：
+  - 凡仅读代码仓、只写 `<run_dir>` 文档的任务（**Stage 1 调研、Stage 3A 纯设计、Stage 3B 写用例**），派发时**必须传 `--repo-readonly`**：派发器自动在 `<run_dir>/_tmp/ro-views/<tag>` 秒级创建临时 detached worktree（不建分支、退出自动清理），与主仓 Stage 4 写锁（`LOCK_EX`）彻底解耦零排队，同时保留 `<run_dir>` 可写并审计业务仓零修改。
+  - 仅真正改代码的 Stage 4 持有主仓 `LOCK_EX`；需要审查未提交 diff 的 Stage 4R（御史司 `--readonly`）在主仓持 `LOCK_SH`。
+  - `dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容、Git 索引，**以及 `HEAD` / 当前分支 / `refs/stash`**；若 `readonly_deps` 被改、`readonly`/`repo_readonly` 角色改了业务仓、官署偷跑提交或切分支（`git_state_mutated`）、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。**提交留在 Gate 4 由用户授权，官署一律不提交。**
 - **静默拦截可见化**：`--permission-prompts none` 下被拒的工具调用不会报错，派发结果的 `permission_denials` 会列出被拦的工具与命令；看到非预期条目（如御史司想跑 `git diff` 被拦）说明参数配错，别把它当成干净通过。
 - **同仓并发分片隔离**：默认在原仓串行写入。仅用户明确要求 worktree 时可加 `--isolate-shard`，在 `<run_dir>/_tmp/shards/<tag>` 建独立 `git worktree`，防 Gradle/Xcode/锁文件踩踏；经御史司微门禁后再合并。
 - **Watcher 智能预警、单轮硬步数上限与结构化进度播报**：
