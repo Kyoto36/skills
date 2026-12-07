@@ -58,7 +58,8 @@ class AdapterCommandTests(unittest.TestCase):
             )
             self.assertIn("--restricted", ro_cmd)
             self.assertNotIn("--bare", ro_cmd)
-            self.assertIn("Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree", ro_cmd)
+            ro_deny = ro_cmd[ro_cmd.index("--disallowedTools") + 1]
+            self.assertTrue(ro_deny.startswith("Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree"))
             self.assertTrue(ro_meta["readonly"])
             # --restricted drops Bash outright, so the reviewer needs it named back
             # with a read-only allow-list or it cannot run `git diff` at all.
@@ -85,15 +86,109 @@ class AdapterCommandTests(unittest.TestCase):
                 role_cfg={"slim_bare_mode": True}, readonly=False)
             self.assertIn("--settings", cmd)
 
-    def test_claude_git_fence_covers_dash_c_and_dash_capital_c_forms(self) -> None:
-        """`git -C dir commit` and `git -c k=v commit` bypass a plain `git commit *` rule."""
+    def test_claude_git_fence_blocks_writes_without_eating_reads(self) -> None:
+        """Real runs lost a whole turn to `git branch --show-current` being denied.
+
+        The deny-list must still stop every write form, including the `git -C dir` and
+        `git -c k=v` prefixes that bypass a plain `git commit *` rule.
+        """
+        import fnmatch
+
         from adapters.claude import DEFAULT_GIT_DISALLOWED
 
         patterns = DEFAULT_GIT_DISALLOWED.split(",")
-        for verb in ("commit", "push", "stash", "checkout", "switch", "reset", "branch", "worktree"):
-            self.assertIn(f"Bash(git {verb}*)", patterns)
-            self.assertIn(f"Bash(git * {verb}*)", patterns)
-            self.assertIn(f"Bash(git *{verb}*)", patterns)
+
+        def denied(command: str) -> bool:
+            return any(fnmatch.fnmatch(f"Bash({command})", p) for p in patterns)
+
+        for read_cmd in (
+            "git branch --show-current", "git branch -v", "git branch --list",
+            "git stash list", "git stash show -p", "git worktree list",
+            "git tag -l", "git tag --list", "git merge-base main HEAD",
+            "git log --grep=commit", "git status --short", "git diff --stat",
+            "git rev-parse HEAD",
+        ):
+            self.assertFalse(denied(read_cmd), f"read-only command denied: {read_cmd}")
+
+        for write_cmd in (
+            "git commit -am x", "git -C /tmp/r commit --allow-empty -m t",
+            "git -c core.pager=cat commit -m t", "git -c a=b -c c=d commit -m t",
+            "git stash", "git stash -u", "git stash --include-untracked", "git stash pop",
+            "git branch -D old", "git branch --delete old", "git tag -d v1",
+            "git tag -a v1 -m m", "git worktree add /tmp/w", "git worktree remove w",
+            "git push origin main", "git reset --hard", "git checkout f.txt",
+            "git switch -c probe", "git clean -fd", "git merge feature",
+            "git restore f", "git revert HEAD", "git cherry-pick abc",
+            "git apply p.patch", "git am p", "git mv a b", "git rm -r x",
+        ):
+            self.assertTrue(denied(write_cmd), f"write command allowed: {write_cmd}")
+
+    def test_claude_readonly_allowlist_covers_real_inspection_commands(self) -> None:
+        """`cmp` and `grep` were denied in a real review, costing the reviewer a turn."""
+        import fnmatch
+
+        from adapters.claude import READONLY_ALLOWED_TOOLS
+
+        patterns = READONLY_ALLOWED_TOOLS.split(",")
+
+        def allowed(command: str) -> bool:
+            return any(fnmatch.fnmatch(f"Bash({command})", p) for p in patterns)
+
+        for cmd in ("git diff --stat", "git show HEAD:a.txt", "git log --oneline",
+                    "git branch --show-current", "git stash list", "rg -n foo",
+                    "grep -rn foo lib/", "cmp a.png b.png", "cat lib/a.dart",
+                    "head -40 x.log", "tail -n 40 x.log", "jq .status meta.json",
+                    "ls -la", "wc -l f", "diff a b", "stat f"):
+            self.assertTrue(allowed(cmd), f"reviewer command not allowed: {cmd}")
+        # `find` stays out: `-delete` / `-exec` would make it a write tool.
+        self.assertFalse(allowed("find . -delete"))
+
+    def test_claude_fences_orchestrator_docs_from_officers(self) -> None:
+        """Officers read the orchestrator SKILL.md 20 times in real runs; prose alone did not stop it."""
+        import fnmatch
+
+        from adapters.claude import _orchestrator_doc_denials, _skill_root
+
+        patterns = _orchestrator_doc_denials()
+        root = _skill_root()
+
+        def denied(call: str) -> bool:
+            return any(fnmatch.fnmatch(call, p) for p in patterns)
+
+        self.assertTrue(denied(f"Read({root}/SKILL.md)"))
+        self.assertTrue(denied(f"Read({root}/references/cli-runtime.md)"))
+        # Symlinked alias, e.g. ~/.codex/skills/<skill>/SKILL.md
+        self.assertTrue(denied(f"Read(/Users/x/.codex/skills/{root.name}/SKILL.md)"))
+        self.assertTrue(denied(f"Bash(cat /Users/x/.codex/skills/{root.name}/SKILL.md)"))
+        # A sibling skill (the QA device skill) must stay readable.
+        self.assertFalse(denied("Read(/Users/x/.codex/skills/mobile-device-qa/SKILL.md)"))
+        self.assertFalse(denied("Bash(cat /Users/x/.codex/skills/mobile-device-qa/references/ios.md)"))
+
+    def test_claude_normalizes_gateway_base_url(self) -> None:
+        """A gateway URL ending in /v1 makes --restricted fail with a bogus model error."""
+        adapter = ClaudeAdapter()
+        with mock.patch("adapters.claude._load_claude_settings", return_value=(None, {})):
+            env = adapter.build_env({"ANTHROPIC_BASE_URL": "https://gw.example/v1"})
+            self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://gw.example")
+            env = adapter.build_env({"ANTHROPIC_BASE_URL": "https://gw.example"})
+            self.assertEqual(env["ANTHROPIC_BASE_URL"], "https://gw.example")
+
+    def test_cache_relay_threshold_is_per_provider(self) -> None:
+        """Codex reads ~9M cached tokens on a median dispatch; a shared 4M line is always true."""
+        self.assertEqual(ClaudeAdapter().cache_read_relay_threshold, 4_000_000)
+        self.assertGreater(CodexAdapter().cache_read_relay_threshold, 10_000_000)
+
+    def test_codex_estimates_cost_from_tokens(self) -> None:
+        """Codex reports tokens but no price, leaving half of a run's spend invisible."""
+        from adapters.codex import _estimate_cost_usd
+
+        usage = {"input_tokens": 10_478_150, "cache_read_tokens": 10_263_680,
+                 "output_tokens": 16_941}
+        cost = _estimate_cost_usd("gpt-6.2-sol", usage)
+        self.assertIsNotNone(cost)
+        # fresh 214,470 @ $2 + cached 10,263,680 @ $0.10 + out 16,941 @ $10 per 1M
+        self.assertAlmostEqual(cost, 1.6245, places=3)
+        self.assertIsNone(_estimate_cost_usd(None, usage))
 
     def test_claude_env_scrubs_host_vars_and_exports_auth(self) -> None:
         """A nested claude inherits the host agent's wiring and fails with Not logged in."""

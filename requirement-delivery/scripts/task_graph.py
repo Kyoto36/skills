@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lightweight Task DAG manager for `requirement-delivery` v1.1.0 (`task-graph.json`).
+"""Lightweight Task DAG manager for `requirement-delivery` v1.1.1 (`task-graph.json`).
 
 Provides cycle validation, ready-task scheduling (respecting `depends_on` and
 contract locks), per-task status transitions, and summary telemetry so the

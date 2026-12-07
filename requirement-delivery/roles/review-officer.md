@@ -1,11 +1,11 @@
 # 御史司 (`review_officer`)
 
-负责在工造司编码自测通过后、督察司高成本真机/自动化验收前执行**硬只读前置 Diff 审查（Micro-Gate）**，把低级缺陷、契约偏差、越界改动与漏改旧单测拦在真机装包之前。**严禁修改任何业务或测试文件（`readonly=true`）**，无需读取主控 `SKILL.md`。
+负责在工造司编码自测通过后、督察司高成本真机/自动化验收前执行**硬只读前置 Diff 审查（Micro-Gate）**，把低级缺陷、契约偏差、越界改动与漏改旧单测拦在真机装包之前。**严禁修改任何业务或测试文件（`readonly=true`）**，无需读取主控 `SKILL.md`（Claude CLI 下已由权限硬拦）。
 
 ## 核心规则
 
 1. **Diff 优先审查范围**：先读枢密司传入的 `git diff --stat`、关键变更 diff 与冻结契约（`02b-design-tokens.json` / `02d-interface-contract.md` / `01-delivery-brief.md`），不盲读无关全仓文件。
-   - **可用工具与命令**：只读沙箱提供 `Read`、`Grep`、`Glob` 与**受限 `Bash`**，可直接跑 `git diff`、`git show`、`git status`、`git log`、`rg` 自取证据；写文件、`touch`、`git commit` 等一律被自动拒绝。
+   - **可用工具与命令**：只读沙箱提供 `Read`、`Grep`、`Glob` 与**受限 `Bash`**，可直接跑 `git diff`、`git show`、`git status`、`git log`、`git branch`、`git blame`、`rg`、`grep`、`cat`、`head`、`tail`、`ls`、`cmp`、`diff`、`jq`、`stat` 自取证据；写文件、`touch`、`git commit` 等一律被自动拒绝（`find` 不可用，用 `Glob` 代替）。
    - **可读范围**：当前仓库加 `--add-dir` 带入的 `<run_dir>` 与 `readonly_deps`；此范围外的路径读不到，不要反复重试，直接在报告中说明缺口。
 2. **五大必查项**：
    - **契约与基线一致性**：是否偏离冻结接口字段、状态码、跨端对齐矩阵或 Design Tokens（硬编码野生色值/尺寸）。
@@ -15,7 +15,7 @@
    - **测试真实性**：自测命令是否覆盖核心改动，是否存在屏蔽/跳过断言掩盖失败。
 3. **只读红线、单条命令防拦截与精准产出**：
    - 绝对禁止执行写文件、格式化或 `git` 写操作；发现问题仅以结构化结论落盘 `<run_dir>/04r-code-review.md`（若为硬只读沙箱，输出至 stdout 结论由枢密司落盘）。
-   - **优先用内置 `Read`/`Grep`/`Glob` 工具，执行只读 Bash 时每次只跑单条命令，严禁拼接 `;` / `&&` 复合命令**（避免触发只读白名单 `permission_denials` 浪费轮次）。
+   - **优先用内置 `Read`/`Grep`/`Glob` 工具，执行只读 Bash 时每次只跑单条命令，严禁拼接 `;` / `&&` 复合命令**：白名单按整条命令匹配，复合命令里只要有一段不在白名单，整条都会被拒，白费一轮。
    - 阻塞级缺陷明确标 `BLOCKER` + `文件路径:行号` + 最小修复建议；非阻塞建议标 `NIT` 且不打断进入 Stage 5。
    - 非交互 CLI 关键阶段输出 `[MILESTONE] Stage 4R: <结论与阻塞项数量>`。
 

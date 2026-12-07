@@ -13,23 +13,77 @@ from .base import BaseCLIAdapter, ProbeResult, run_probe_cmd
 
 
 # Verified on claude 2.1.332: a plain `Bash(git commit *)` list is bypassed by
-# `git -C <dir> commit` and `git -c k=v commit`, so every write verb also gets
-# wildcard forms covering global options placed before it.
+# `git -C <dir> commit` and `git -c k=v commit`, so each verb also gets forms that
+# absorb global options placed before it. Patterns always carry an explicit trailing
+# space (or match the bare verb) so `git merge*` cannot swallow read-only
+# `git merge-base`, nor `git commit*` swallow `git commit-tree`.
+_GIT_PRE_VERB_INFIXES = ("", "* ", "* * ", "* * * ")
+
+# Every invocation of these writes, so the verb alone is enough.
 _GIT_WRITE_VERBS = (
-    "commit", "push", "stash", "reset", "checkout", "restore", "switch", "clean",
-    "rebase", "merge", "cherry-pick", "revert", "branch", "worktree", "tag", "am", "apply",
+    "commit", "push", "reset", "checkout", "restore", "switch", "clean",
+    "rebase", "merge", "cherry-pick", "revert", "am", "apply", "mv", "rm",
 )
-DEFAULT_GIT_DISALLOWED = ",".join(
-    f"Bash(git {infix}{verb}*)" for verb in _GIT_WRITE_VERBS for infix in ("", "* ", "* * ", "*")
-)
+# These are dual-use: `git branch --show-current`, `git stash list`, `git tag -l` and
+# `git worktree list` are pure reads an officer legitimately needs, so only the
+# mutating subcommands and flags are denied. A stray `git branch <name>` / `git tag
+# <name>` that creates an unused ref cannot be told apart by pattern alone; it changes
+# no file and no HEAD, and `workspace_audit` still compares HEAD/branch/stash.
+_GIT_WRITE_SUBCOMMANDS = {
+    "stash": ("push", "pop", "apply", "drop", "clear", "save", "create", "store", "branch"),
+    "worktree": ("add", "remove", "move", "prune", "repair", "lock", "unlock"),
+}
+_GIT_WRITE_FLAGS = {
+    "branch": ("-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy",
+               "--force", "--set-upstream-to", "--unset-upstream", "--edit-description"),
+    "tag": ("-a", "-d", "-f", "-s", "-m", "--delete", "--force", "--annotate", "--sign"),
+    # `git stash` plus any flag is still shorthand for `git stash push`, while the
+    # read forms (`stash list`, `stash show`) start with a subcommand, not a dash.
+    "stash": ("-u", "-a", "-k", "-p", "-S", "-q", "-m", "--include-untracked", "--all",
+              "--keep-index", "--no-keep-index", "--patch", "--staged", "--quiet", "--message"),
+}
+
+
+def _git_deny_patterns() -> List[str]:
+    out: List[str] = []
+    for infix in _GIT_PRE_VERB_INFIXES:
+        for verb in _GIT_WRITE_VERBS:
+            out.append(f"Bash(git {infix}{verb})")
+            out.append(f"Bash(git {infix}{verb} *)")
+        for verb, subs in _GIT_WRITE_SUBCOMMANDS.items():
+            # A bare `git stash` is shorthand for `git stash push`.
+            out.append(f"Bash(git {infix}{verb})")
+            for sub in subs:
+                out.append(f"Bash(git {infix}{verb} {sub})")
+                out.append(f"Bash(git {infix}{verb} {sub} *)")
+        for verb, flags in _GIT_WRITE_FLAGS.items():
+            for flag in flags:
+                out.append(f"Bash(git {infix}{verb} {flag})")
+                out.append(f"Bash(git {infix}{verb} {flag} *)")
+    return out
+
+
+DEFAULT_GIT_DISALLOWED = ",".join(_git_deny_patterns())
 
 READONLY_DISALLOWED = "Edit,Write,NotebookEdit,EnterWorktree,ExitWorktree"
 # `--restricted` removes Bash outright, which leaves a reviewer unable to run `git diff`.
 # Naming the tools brings Bash back; the allow-list keeps it to read-only inspection.
 READONLY_TOOLS = "Read,Grep,Glob,Bash"
-READONLY_ALLOWED_TOOLS = (
-    "Bash(git diff *),Bash(git diff),Bash(git show *),Bash(git status *),Bash(git status),"
-    "Bash(git log *),Bash(git ls-files *),Bash(rg *),Bash(sed -n *),Bash(wc *)"
+# Inspection commands a reviewer actually reaches for (`cmp`, `grep -rn`, `jq` and
+# friends showed up as denials in real runs). Shell redirection inside an allowed
+# command can still write, so `workspace_audit`'s post-dispatch check — not this
+# list — is the real read-only fence. `find` stays out: `-delete` / `-exec` make it
+# a write tool, and the reviewer has `Glob` for the same job.
+_READONLY_BASH = (
+    "git diff", "git show", "git status", "git log", "git ls-files", "git blame",
+    "git branch", "git stash list", "git merge-base", "git rev-parse", "git describe",
+    "rg", "grep", "cat", "head", "tail", "ls", "wc", "cmp", "diff", "file", "stat",
+    "jq", "sed -n", "basename", "dirname", "realpath", "md5", "shasum",
+)
+READONLY_ALLOWED_TOOLS = ",".join(
+    pattern
+    for cmd in _READONLY_BASH
+    for pattern in (f"Bash({cmd})", f"Bash({cmd} *)")
 )
 # Standard (non-bare) mode otherwise exposes Task/Cron*/Workflow/DesignSync and friends.
 STANDARD_TOOLS = "Bash,Edit,Read,Write,Grep,Glob"
@@ -47,6 +101,30 @@ AUTH_ENV_KEYS = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_UR
                  "ANTHROPIC_CUSTOM_HEADERS")
 # `--bare` skips CLAUDE.md auto-discovery and never reads AGENTS.md in any mode.
 AGENTS_FILES = ("AGENTS.md", "CLAUDE.md")
+
+# Officers must never read the orchestrator's own playbook: real runs showed SKILL.md
+# fetched 20 times plus verification-matrix.md and workflow-state-machine.md, burning
+# steps and context on files the handoff already distils. Prose alone did not stop it,
+# so the fence is enforced by permissions. Role cards arrive inside the prompt, and a
+# sibling skill (e.g. the QA device skill) stays readable — only this skill is fenced.
+_ORCHESTRATOR_DOCS = ("SKILL.md", "references")
+
+
+def _skill_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def _orchestrator_doc_denials() -> List[str]:
+    """Deny both the resolved path and symlinked aliases (`~/.codex/skills/...`)."""
+    root = _skill_root()
+    name = root.name
+    patterns = [f"Read(//{root}/**)", f"Read({root}/**)"]
+    for doc in _ORCHESTRATOR_DOCS:
+        patterns.append(f"Read(**/{name}/{doc})")
+        patterns.append(f"Read(**/{name}/{doc}/**)")
+        for reader in ("cat", "head", "tail", "rg", "grep", "sed", "less", "bat"):
+            patterns.append(f"Bash({reader} *{name}/{doc}*)")
+    return patterns
 
 
 def _claude_dir() -> Path:
@@ -288,6 +366,8 @@ class ClaudeAdapter(BaseCLIAdapter):
         # hook (verified: --restricted and --bare otherwise run none of them).
         needs_settings_file = bool(settings_path and str(settings.get("apiKeyHelper") or "").strip())
         toolset = None
+        # Applies to both modes: no officer may read the orchestrator's playbook.
+        doc_fence = _orchestrator_doc_denials()
 
         if readonly:
             # --restricted removes Bash (and so `git diff`); --tools names it back and
@@ -300,8 +380,10 @@ class ClaudeAdapter(BaseCLIAdapter):
             cmd.extend(["--tools", toolset])
             allow = READONLY_ALLOWED_TOOLS if not allowed_tools else f"{READONLY_ALLOWED_TOOLS},{allowed_tools}"
             cmd.extend(["--allowedTools", allow])
-            disallowed = READONLY_DISALLOWED if not disallowed_tools else f"{READONLY_DISALLOWED},{disallowed_tools}"
-            cmd.extend(["--disallowedTools", disallowed])
+            parts = [READONLY_DISALLOWED, *doc_fence]
+            if disallowed_tools:
+                parts.append(disallowed_tools)
+            cmd.extend(["--disallowedTools", ",".join(parts)])
             perm_mode = "restricted_readonly"
         else:
             if use_bare:
@@ -316,8 +398,10 @@ class ClaudeAdapter(BaseCLIAdapter):
                 cmd.extend(["--tools", toolset])
             cmd.extend(["--exclude-dynamic-system-prompt-sections", "--system-prompt-snapshot", "on"])
             perm_mode = permission_mode or "bypassPermissions"
-            disallowed = DEFAULT_GIT_DISALLOWED if not disallowed_tools else f"{DEFAULT_GIT_DISALLOWED},{disallowed_tools}"
-            cmd.extend(["--permission-mode", perm_mode, "--disallowedTools", disallowed])
+            parts = [DEFAULT_GIT_DISALLOWED, *doc_fence]
+            if disallowed_tools:
+                parts.append(disallowed_tools)
+            cmd.extend(["--permission-mode", perm_mode, "--disallowedTools", ",".join(parts)])
 
         # Neither mode discovers AGENTS.md, and --bare also skips CLAUDE.md, so the
         # repo's own rules have to be injected explicitly.
@@ -382,6 +466,16 @@ class ClaudeAdapter(BaseCLIAdapter):
             value = str(settings_env.get(key) or "").strip()
             if value:
                 env[key] = value
+        # The CLI appends its own API path. A gateway URL that already ends in `/v1`
+        # is tolerated by `--bare` but makes `--restricted` fail with a misleading
+        # "model may not exist" error, so normalize it for every mode.
+        base_url = env.get("ANTHROPIC_BASE_URL", "").strip()
+        if base_url:
+            normalized = base_url.rstrip("/")
+            if normalized.endswith("/v1"):
+                normalized = normalized[: -len("/v1")]
+            if normalized != base_url:
+                env["ANTHROPIC_BASE_URL"] = normalized
         return env
 
     def extract_activity(self, raw_line: str) -> Tuple[List[str], Optional[str], Optional[str]]:

@@ -1,4 +1,4 @@
-# 三司会审 (`requirement-delivery` v1.1.0)
+# 三司会审 (`requirement-delivery` v1.1.1)
 
 多角色、双模运行时（外部 CLI 与宿主原生子会话全打通）工程级研发交付 Skill：**核心 5+1 司**协同（**枢密司总控 × 筹谋司 × 绘卷司 × 工造司 × 御史司 × 督察司**），支持零 Token 环境自省探测、精确模型全名透明选型与实战动态升降档、自主出高保真交互设计稿、任务级 DAG 与路径围栏、硬只读前置 Diff 审校、官方三端真机验收及终验提交三层清理。
 
@@ -34,6 +34,15 @@
 
 - **重装升级三模式**：检测到目标目录已有旧 `roles.json` 时，自动提供：① **全量升级重选**（旧配置作预填默认值，补齐 5+1 司与精确模型路由）；② **增量补选**（`--upgrade-keep-existing`，自动迁移旧三司并仅配置新增司）；③ **仅更新脚本文档**（`--keep-config`）。
 - **自定义 CLI 免手写模板**：选择 `custom` 后只需提供命令名（如 `opencode`），安装器自动解析 `--help` 并执行 15 秒空目录无头冒烟，通过即固化为可复用配置。
+
+## `v1.1.1` 修复（基于 6 次真实运行 / 115 次派发的日志复盘）
+
+- **只读 `git` 不再被误杀**：上一版的 `Bash(git branch *)` / `Bash(git stash *)` 式通配会把 `git branch --show-current`、`git stash list`、`git worktree list`、`git merge-base` 一并拒掉。现改为按「写动词 + 写子命令 + 写标志」精确列举，实测 13 条只读命令全部放行、27 条写命令全部拦截。
+- **御史司白名单补齐**：只读审查常用的 `grep`/`cat`/`head`/`tail`/`ls`/`wc`/`cmp`/`diff`/`jq`/`stat`/`git blame`/`git branch`/`git merge-base` 等纳入白名单，不再把审查轮次浪费在被拒的取证命令上。
+- **官署不再翻主控文档**：真实日志里官署共读了 20 次主控 `SKILL.md` / `references/`。现在这些路径对子官署直接硬拦（含符号链接别名），`mobile-device-qa` 等外挂 Skill 不受影响。
+- **熔断阈值按 provider 分档**：`codex` 每轮重读整段前缀（实测单次派发中位 ~9M、最大 35M 缓存读），统一的 4M 阈值几乎恒为真。`claude` 维持 4M，`codex` 提到 20M，`roles.json` 可按角色覆盖，派发结果回报本轮实际取值。
+- **Codex 成本可见**：Codex 只报 Token 不报价，现按模型档位估算 `cost_usd_estimated`（区分新鲜输入 / 缓存读 / 输出）。
+- **网关 `BASE_URL` 自愈**：`ANTHROPIC_BASE_URL` 带 `/v1` 后缀时 `--restricted` 模式会间歇性报「模型不存在」（`--bare` 不受影响），派发器统一归一化掉尾部 `/v1`。
 
 ## `v1.1.0` 修复（基于 `claude` 2.1.332 实测校准）
 

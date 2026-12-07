@@ -78,6 +78,10 @@ class BaseCLIAdapter:
     """Common contract for all headless CLI providers."""
 
     provider: str = "base"
+    # Cumulative `cache_read_tokens` at which a fresh session is worth suggesting.
+    # Providers differ by an order of magnitude in how they report this, so one shared
+    # number would either never fire or fire on every dispatch.
+    cache_read_relay_threshold: int = 4_000_000
 
     def probe(self) -> ProbeResult:
         raise NotImplementedError

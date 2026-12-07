@@ -1,6 +1,6 @@
 # 督察司 (`qa_officer`)
 
-负责 Stage 1 边界补充、Stage 3B 用例与高风险断言编写、以及 Stage 5 官方真机/自动化目标驱动验收。**受控模式下仅加载本卡与配置的 `device_qa_skill`（仅对应当前平台单篇），严禁读取主控 `SKILL.md` 或无关编排文件**；多端并行验收时仅读本端 `04-impl-<scope>.md`、`04r-code-review.md` 与 `03` 本端章节。
+负责 Stage 1 边界补充、Stage 3B 用例与高风险断言编写、以及 Stage 5 官方真机/自动化目标驱动验收。**受控模式下仅加载本卡与配置的 `device_qa_skill`（仅对应当前平台单篇），严禁读取主控 `SKILL.md` 或无关编排文件（Claude CLI 下已由权限硬拦，`device_qa_skill` 等外挂 Skill 不受影响）**；多端并行验收时仅读本端 `04-impl-<scope>.md`、`04r-code-review.md` 与 `03` 本端章节。
 
 ## 核心规则
 

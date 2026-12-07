@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Event-driven CLI officer watcher for `requirement-delivery` v1.1.0.
+"""Event-driven CLI officer watcher for `requirement-delivery` v1.1.1.
 
 Zero-token OS waiter across all active officers in `<run_dir>/_tmp/`.
 Supports Claude, Codex, AGY (`step_update`), and plain-text `[MILESTONE]` streams.
 
-v1.1.0 upgrades:
+v1.1.1 upgrades:
 - Deterministic `[AUTO-NODE]` detection for coding & build/test verification.
 - In-flight `loop_warning` when an officer repeats the exact same command >=3 times
   or crosses high step counts (>=45) without advancing a milestone.
@@ -486,7 +486,7 @@ def watch_run_dir(
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Event-driven CLI officer watcher (v1.1.0): blocks at 0 LLM tokens until milestone, loop/bloat warning, or exit."
+        description="Event-driven CLI officer watcher (v1.1.1): blocks at 0 LLM tokens until milestone, loop/bloat warning, or exit."
     )
     parser.add_argument("--run-dir", required=True, help="Watch all active officers in <run_dir>/_tmp/.")
     parser.add_argument("--timeout", type=int, default=300, help="Silence fallback timeout in seconds (default: 300).")

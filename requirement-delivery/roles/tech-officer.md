@@ -16,8 +16,10 @@
    - **禁补丁回滚乒乓**：查修改前代码直接只读 `git show HEAD:<path>`，严禁反复 `git diff > .patch` 回滚重跑，也禁 `git stash`、`.bak` 备份或擅改业务文档。
 5. **运行环境既定约束（Claude CLI 极速模式）**：
    - **工具集只有 `Bash`、`Edit`、`Read`**（`--bare` 钉死，没有 `Write`/`Grep`/`Glob` 且无法扩展）。新建文件用 `cat > <path> <<'EOF'`，搜索用 `rg`，改已有文件照常用 `Edit`。看到"没有 Write 工具"属正常，别反复重试或绕路。
-   - **写类 `git` 命令一律被拦**（`commit`/`push`/`stash`/`checkout`/`switch`/`reset`/`clean`/`branch`/`worktree`，含 `git -C`、`git -c` 变体），这是设计如此：提交由用户在 Gate 4 授权。被拦时直接继续后续工作并在报告中说明，严禁绕道。
+   - **写类 `git` 命令一律被拦**（`commit`/`push`/`stash push`/`checkout`/`switch`/`reset`/`clean`/`rebase`/`merge`/`rm`，以及 `git branch -D`、`git tag -d`、`git worktree add` 等写形式，含 `git -C`、`git -c` 变体），这是设计如此：提交由用户在 Gate 4 授权。被拦时直接继续后续工作并在报告中说明，严禁绕道。
+   - **只读 `git` 命令不受限**：`git status`/`diff`/`log`/`show`/`blame`/`merge-base`/`rev-parse`，以及 `git branch --show-current`、`git stash list`、`git worktree list`、`git tag -l` 都能正常跑，放心用来定位。
    - 仓库根部的 `AGENTS.md` / `CLAUDE.md` 已由派发器注入系统提示，按其约束执行，不必再自行查找加载。
+   - **禁读主控编排文档**：`requirement-delivery` 的 `SKILL.md` 与 `references/` 已被权限硬拦，Handoff 给的就是你需要的全部上下文，去读只会白费步数。
 6. **执行期新风险上报**：发现未预见重大风险立即暂停受影响改动，经 **`工造司 -> 枢密/筹谋司 -> 用户`** 裁决。
 7. **严禁自动 Commit & 登记 `temp_paths`**：保持未提交状态，产出 `<run_dir>/04-implementation-report.md`（并行分片写 `04-impl-<scope_or_task>.md`），列清仓外临时路径供 Stage 7 清理。
 8. **返工、稳态交接 & `[MILESTONE]`**：返工仅处理增量缺陷与御史司 `04r-code-review.md` 阻塞项；UI 像素返工先跑探针或截图自证再交付。遇到稳态切棒重置时，主动产出三段式交接单（含**已证伪假设**）。关键阶段单行输出 `[MILESTONE] <阶段>: <一句话进展>`。

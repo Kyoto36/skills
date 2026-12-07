@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Unified, quote-safe CLI officer launcher for `requirement-delivery` v1.1.0.
+"""Unified, quote-safe CLI officer launcher for `requirement-delivery` v1.1.1.
 
-Key v1.1.0 upgrades:
+Key v1.1.1 upgrades:
 - Dynamic role registry from `config/roles.json` (no hardcoded 3-role enum).
 - Pluggable provider adapters (`claude`, `codex`, `agy`, `gemini`, `custom`) under `scripts/adapters/`.
 - Baseline + runtime dynamic model/effort routing (`--tier` resolved via `default_routing`,
@@ -579,7 +579,7 @@ def build_command_for_role(
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Unified v1.1.0 CLI officer launcher for requirement-delivery."
+        description="Unified v1.1.1 CLI officer launcher for requirement-delivery."
     )
     parser.add_argument("--check-env", action="store_true", help="Check configured CLI providers, git, rg, and --extra-tools.")
     parser.add_argument("--check-devices", action="store_true", help="Probe connected Android/HarmonyOS/iOS devices.")
@@ -677,6 +677,9 @@ def _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag):
 
 def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
     readonly_deps = _resolve_readonly_deps(run_dir, workspace)
+    # Optional per-role override of the provider's relay threshold.
+    raw_threshold = role_cfg.get("cache_read_threshold")
+    args.cache_read_threshold = raw_threshold if isinstance(raw_threshold, int) else None
     protected = [Path(dep) for dep in readonly_deps]
     device_skill = role_cfg.get("device_qa_skill")
     if device_skill:
@@ -912,7 +915,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     turn_status = None
     if provider == "codex":
         session_or_thread, last_milestone, last_message, usage_summary, turn_status = adapter.read_result(
-            log_path, args.final_file)
+            log_path, args.final_file, model=meta.get("model_applied"))
         if turn_status != "completed" or not last_message:
             rc = rc or 1
         if rc:
@@ -929,6 +932,12 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     heavy_cycles = prior_heavy + int(args.cycle_kind == "heavy" and rc == 0)
     elapsed = round(time.monotonic() - t0, 2)
     cache_read = (usage_summary or {}).get("cache_read_tokens") or 0
+    # Per-provider, because codex re-reads an order of magnitude more cache per turn
+    # than claude; `roles.json` may still override it per role.
+    relay_threshold = getattr(adapter, "cache_read_relay_threshold", 4_000_000)
+    cfg_threshold = args.cache_read_threshold
+    if isinstance(cfg_threshold, int) and cfg_threshold > 0:
+        relay_threshold = cfg_threshold
     # Only a role's explicit final verdict can describe business acceptance.
     verdict = None
     if last_message and rc == 0:
@@ -951,7 +960,8 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         "step_count": step_count,
         "turn_index": prior_turns + 1,
         "heavy_cycles": heavy_cycles,
-        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= 4_000_000 or stopped_by_step_cap,
+        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= relay_threshold or stopped_by_step_cap,
+        "cache_read_threshold": relay_threshold,
         "usage": usage_summary,
         # Blocked tool calls fail silently under `--permission-prompts none`; surfacing
         # them keeps a fenced-off officer from looking like a clean run.

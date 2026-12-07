@@ -84,6 +84,26 @@ def _classify_codex_model(slug: str, desc: str) -> Tuple[str, Optional[Dict[str,
     return "balanced", None
 
 
+def _estimate_cost_usd(model: Optional[str], usage: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Codex reports tokens but no price, leaving half the run's cost invisible.
+
+    Derived from the same published rates as the model catalog, so it is an estimate:
+    a gateway or plan discount is not reflected. `input_tokens` already includes the
+    cached portion, so the fresh share is the difference.
+    """
+    if not model or not usage:
+        return None
+    _, price = _classify_codex_model(model, "")
+    if not price:
+        return None
+    cached = usage.get("cache_read_tokens") or 0
+    total_in = usage.get("input_tokens") or 0
+    fresh_in = max(0, total_in - cached)
+    out = usage.get("output_tokens") or 0
+    cost = (fresh_in * price["input"] + cached * price["cache_read"] + out * price["output"]) / 1_000_000
+    return round(cost, 4)
+
+
 def _read_codex_models_cache() -> List[Dict[str, Any]]:
     cache_path = codex_home() / "models_cache.json"
     if not cache_path.is_file():
@@ -124,6 +144,10 @@ def _read_codex_models_cache() -> List[Dict[str, Any]]:
 
 class CodexAdapter(BaseCLIAdapter):
     provider = "codex"
+    # Codex counts the whole re-sent prefix each turn: across real runs the median
+    # dispatch read ~9M cached tokens and the largest 35M, so the shared 4M line was
+    # true on 8 of 10 dispatches and told the orchestrator nothing.
+    cache_read_relay_threshold: int = 20_000_000
 
     def probe(self) -> ProbeResult:
         bin_path = self.which_binary("codex")
@@ -293,7 +317,7 @@ class CodexAdapter(BaseCLIAdapter):
                 action = "Edit files"
         return milestones, action, cmd_key
 
-    def read_result(self, log_path: Path, final_path: Optional[Path]):
+    def read_result(self, log_path: Path, final_path: Optional[Path], model: Optional[str] = None):
         thread_id = last_milestone = usage = None
         turn_status = "incomplete"
         if log_path.is_file():
@@ -331,6 +355,8 @@ class CodexAdapter(BaseCLIAdapter):
         final = None
         if turn_status == "completed" and final_path and final_path.is_file():
             final = final_path.read_text(encoding="utf-8", errors="replace").strip() or None
+        if usage is not None:
+            usage["cost_usd_estimated"] = _estimate_cost_usd(model, usage)
         return thread_id, last_milestone, final, usage, turn_status
 
     def summarize_log(self, log_path: Path):

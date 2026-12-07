@@ -1,4 +1,4 @@
-# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.1.0`)
+# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.1.1`)
 
 本文件为 **全流程阶段状态机、工作区多仓隔离与围栏、执行期风险上报、快车道、会话粘性与三层清理** 的唯一权威（SSOT）。
 

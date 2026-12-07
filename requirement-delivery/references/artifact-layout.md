@@ -1,4 +1,4 @@
-# Artifact Directory Layout (`<artifact_dir>/requirement-delivery/` · `v1.1.0`)
+# Artifact Directory Layout (`<artifact_dir>/requirement-delivery/` · `v1.1.1`)
 
 所有交付产物与状态元数据均存放在 Conversation Artifacts 目录下，不污染目标代码仓库。
 

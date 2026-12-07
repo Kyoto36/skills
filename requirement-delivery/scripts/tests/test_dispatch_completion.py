@@ -79,8 +79,10 @@ class CompletionTests(unittest.TestCase):
                      cwd=str(self.repo), sandbox="workspace-write", extra_writable_roots=[], profile_applied="qa_cli")
         p.write_text(json.dumps(saved))
         def args(**overrides):
+            # Mirror argparse, which always supplies tier/model/effort (default None).
             params = dict(resume="thread", role="qa", scope="android", workspace=str(self.repo),
-                          sandbox=None, profile=None, extra_add_dir=[])
+                          sandbox=None, profile=None, extra_add_dir=[],
+                          tier=None, model=None, effort=None)
             return argparse.Namespace(**dict(params, **overrides))
         ok = args()
         dispatch._resolve_resume_sandbox(ok, p)
@@ -88,6 +90,24 @@ class CompletionTests(unittest.TestCase):
         for invalid in [args(role="review"), args(scope="ios", sandbox="read-only"), args(workspace=str(self.root))]:
             with self.assertRaises(ValueError):
                 dispatch._resolve_resume_sandbox(invalid, p)
+
+        # A resume that omits --tier/--model must inherit the thread's last routing
+        # instead of silently falling back to the CLI's own flagship default.
+        p.write_text(json.dumps(dict(saved, tier="complex_impl", model_applied="gpt-6.2-sol", effort="high")))
+        inherited = args()
+        dispatch._resolve_resume_sandbox(inherited, p)
+        self.assertEqual((inherited.tier, inherited.model, inherited.effort),
+                         ("complex_impl", "gpt-6.2-sol", "high"))
+        # An explicit override on this turn still wins over the recorded value.
+        overridden = args(model="gpt-6-luna", effort="low")
+        dispatch._resolve_resume_sandbox(overridden, p)
+        self.assertEqual((overridden.model, overridden.effort), ("gpt-6-luna", "low"))
+        # A recorded `default(config.toml)` is not a real model id and must not be reused.
+        p.write_text(json.dumps(dict(saved, model_applied="default(config.toml)")))
+        vague = args()
+        dispatch._resolve_resume_sandbox(vague, p)
+        self.assertIsNone(vague.model)
+
         p.write_text(json.dumps(dict(saved, extra_writable_roots=[str(self.root / "prior")])))
         with self.assertRaises(ValueError):
             dispatch._resolve_resume_sandbox(args(), p)

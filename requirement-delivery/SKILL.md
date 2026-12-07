@@ -1,7 +1,7 @@
 ---
 name: requirement-delivery
 description: >-
-  【三司会审 v1.1.0】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
+  【三司会审 v1.1.1】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
   for normal coding, feature requests, doc reading, or Figma tasks. Activate ONLY
   when the user explicitly says 「三司会审」, 「三官会审」, `requirement-delivery`,
   or the 筹谋司/绘卷司/工造司/御史司/督察司 workflow, OR automatically continue
@@ -10,7 +10,7 @@ description: >-
   Artifacts (or when resuming a `paused` run).
 ---
 
-# 三司会审 (`requirement-delivery` v1.1.0)
+# 三司会审 (`requirement-delivery` v1.1.1)
 
 > **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until the applicable final gate sets `meta.json` `completed` or user cancels (`aborted`).
 

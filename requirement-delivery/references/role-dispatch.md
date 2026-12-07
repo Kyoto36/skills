@@ -1,4 +1,4 @@
-# Role Dispatch, Dynamic Routing & Handoff Contract (`v1.1.0`)
+# Role Dispatch, Dynamic Routing & Handoff Contract (`v1.1.1`)
 
 本文件为**后端无关的通用调度契约**（绑定方式、核心 5+1 司动态选型与实战升降档、固定前缀 Handoff、重周期熔断与三段式接力）的唯一权威（SSOT）。
 - 当启用角色含 `cli_tool` 时，**按需再读** [cli-runtime.md](./cli-runtime.md)；
@@ -54,7 +54,7 @@ CLI 派发以 `--cycle-kind heavy|light` 声明当轮类型。省略或历史无
    - **重周期（+1 权重）**：一次完整代码实现、一次构建排错循环、一次基于 QA/Review 缺陷单的集中返工。
 2. **双模定量熔断阈值（按各自真实口径）**：
    - **重周期上限**：连续 **`heavy_cycles >= 3`** 后的**下一个稳态检查点**触发接力换新会话；
-   - **CLI 单轮累加阈值**：`cache_read_tokens >= 4,000,000`（`dispatch_officer.py` 标记 `recommend_fresh_session: true`）；
+   - **CLI 单轮累加阈值（按 provider 分档）**：`claude` `cache_read_tokens >= 4,000,000`；`codex` 每轮会重读整段前缀（实测单次派发中位 ~9M、最大 35M），阈值为 `>= 20,000,000`，否则该信号几乎恒为真而失去意义。派发结果里的 `cache_read_threshold` 会回报本轮实际取值，`roles.json` 角色项可用 `cache_read_threshold` 覆盖；
    - **原生子会话单步窗口阈值**：`transcript.jsonl` 末步 `cache_read_tokens >= 160,000`；
    - **代理提前熔断信号**：跨仓/跨 `<scope>` 切换、吞入大段未裁剪长堆栈导致上下文污染、或出现连续重复报错/幻觉信号。
 3. **三段式防失忆交接单（≤ 12 行，达到换会话条件并接力时填写）**：
