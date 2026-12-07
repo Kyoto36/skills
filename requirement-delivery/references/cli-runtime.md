@@ -17,7 +17,7 @@
 # 1. 派发 1~N 路外部 CLI（后台并发启动，不阻塞主控）
 python3 <skill_dir>/scripts/dispatch_officer.py \
   --role <role_id> --tag <tag> --scope <scope> --tier <simple|standard|complex_plan|complex_impl|rework_polish> \
-  [--cycle-kind <heavy|light>] [--task-id <T-01>] [--allowed-paths "lib/foo/**,test/foo/**"] [--isolate-shard] \
+  [--cycle-kind <heavy|light>] [--task-id <T-01>] [--max-steps 80] [--allowed-paths "lib/foo/**,test/foo/**"] [--isolate-shard] \
   [--model <exact_override>] [--effort <level>] [--escalation-reason "<why>"] \
   --workspace "<ws>" --run-dir "<run_dir>" --prompt-file "<run_dir>/_tmp/p.txt"
 
@@ -28,6 +28,9 @@ python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>"
 - **双防线收尾审计**：`dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容、Git 索引，**以及 `HEAD` / 当前分支 / `refs/stash`**；若 `readonly_deps` 被改、`readonly` 角色改了文件、官署偷跑提交或切分支（`git_state_mutated`）、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。**提交留在 Gate 4 由用户授权，官署一律不提交。**
 - **静默拦截可见化**：`--permission-prompts none` 下被拒的工具调用不会报错，派发结果的 `permission_denials` 会列出被拦的工具与命令；看到非预期条目（如御史司想跑 `git diff` 被拦）说明参数配错，别把它当成干净通过。
 - **同仓并发分片隔离**：默认在原仓串行写入。仅用户明确要求 worktree 时可加 `--isolate-shard`，在 `<run_dir>/_tmp/shards/<tag>` 建独立 `git worktree`，防 Gradle/Xcode/锁文件踩踏；经御史司微门禁后再合并。
-- **Watcher 智能预警与防误报**：`watch_milestone.py` 自动合并 1.8s 并发窗口唤醒主控，支持重复命令死循环预警（`loop_warning`）、步数膨胀告警（`bloat_warning`），并在 300s 静默前检查编译子进程树（有活跃 `gradle`/`xcodebuild`/`flutter`/`hvigor` 时报 `busy_building` 而非误报假死）。
+- **Watcher 智能预警、单轮硬步数上限与结构化进度播报**：
+  - `dispatch_officer.py` 默认施加 **`--max-steps 80`** 单轮工具步数硬刹（`0` 关闭，按真实命令完成数 1:1 计步），超限自动中止进程组并置 `stopped_by_step_cap: true`（`rc=125`）；多端真机/Mock 验收按端拆独立短会话，严禁把多端合塞进同一条线程。续跑未显式传 `--model`/`--tier` 时自动继承同线程上一轮的 `model_applied` 与 `effort`，严禁静默掉回 `config.toml` 默认模型。
+  - `watch_milestone.py` 自动合并 1.8s 并发窗口唤醒主控，支持重复命令死循环预警（`loop_warning`）、步数膨胀告警（`bloat_warning`），并在 300s 静默前检查编译子进程树（有活跃 `gradle`/`xcodebuild`/`flutter`/`hvigor` 时报 `busy_building`）。
+  - **主控强制硬指标播报**：每次被 watcher 唤醒时，**严禁仅回“仍在执行，继续监听”类空话**，必须输出 **`【官署】(模型) · 已耗时 XmYs / 第 N 步 · 最近动作: <last_action> · 事件: <milestone|loop_warning|bloat_warning>`**；收到 `loop_warning` / `bloat_warning` / `stopped_by_step_cap` 时须立刻说明卡点并决策止损或切换策略。
 - **收尾事件**：watcher 按派发 ID 发出一次 `officer_finished` / `officer_failed`。审计结束后才发布最终状态。分别读取 `process_exit_code`、`audit_status`、Codex 的 `turn_status` 和角色的 `business_verdict`。验收角色在最终回复独立一行写 `[VERDICT] PASS`、`FAIL`、`ESCALATED` 或 `CHANGES_REQUESTED`（均带 `[VERDICT] ` 前缀）。缺结论时由主控核对完整验收报告。
 - **结论直读**：直接读取 `dispatch_officer.py` 返回的 `last_message_preview` 或 `<run_dir>/_tmp/<tag>.last.md`，严禁手写脚本解析 `.jsonl`。

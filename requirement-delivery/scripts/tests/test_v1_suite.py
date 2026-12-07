@@ -157,6 +157,44 @@ class AdapterCommandTests(unittest.TestCase):
         self.assertNotIn("--add-dir", parent)
         self.assertEqual(meta["sandbox"], "read-only")
 
+    def test_codex_counts_command_once_and_resume_inherits_model(self) -> None:
+        adapter = CodexAdapter()
+        started_line = json.dumps({"type": "item.started", "item": {"type": "command_execution", "command": "echo hi"}})
+        completed_line = json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "echo hi"}})
+        _, act_start, _ = adapter.extract_activity(started_line)
+        _, act_done, _ = adapter.extract_activity(completed_line)
+        self.assertIsNone(act_start)
+        self.assertIsNotNone(act_done)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hist = Path(tmp) / "dispatch-history.jsonl"
+            hist.write_text(
+                json.dumps({
+                    "event": "finished",
+                    "preset": "codex",
+                    "role": "qa_officer",
+                    "scope": "android",
+                    "thread_id": "thread-abc",
+                    "cwd": "/tmp/ws",
+                    "extra_writable_roots": [],
+                    "profile_applied": "qa_cli",
+                    "sandbox": "workspace-write",
+                    "tier": "standard",
+                    "model_applied": "gpt-6.2-sol",
+                    "effort": "medium",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            ns = mock.Mock(
+                resume="thread-abc", role="qa_officer", scope=None,
+                workspace="/tmp/ws", extra_add_dir=[], profile=None,
+                sandbox=None, tier=None, model=None, effort=None,
+            )
+            dispatch_officer._resolve_resume_sandbox(ns, hist)
+            self.assertEqual(ns.model, "gpt-6.2-sol")
+            self.assertEqual(ns.effort, "medium")
+            self.assertEqual(ns.tier, "standard")
+
     def test_agy_uses_equals_p_flag_and_parses_stream(self) -> None:
         adapter = AgyAdapter()
         cmd, meta = adapter.build_command(

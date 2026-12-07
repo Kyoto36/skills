@@ -104,7 +104,8 @@ def _resolve_model_and_effort(
 ) -> Tuple[Optional[str], Optional[str], str]:
     """Resolve effective (model, effort, source_note) supporting default_routing + dynamic overrides."""
     routing = role_cfg.get("default_routing") if isinstance(role_cfg.get("default_routing"), dict) else {}
-    tier_entry = routing.get(tier) if (tier and isinstance(routing.get(tier), dict)) else None
+    effective_tier = tier or ("standard" if isinstance(routing.get("standard"), dict) else None)
+    tier_entry = routing.get(effective_tier) if (effective_tier and isinstance(routing.get(effective_tier), dict)) else None
 
     # Fixed mode locks to fixed_model/default_routing unless absent
     sel_mode = str(role_cfg.get("selection_mode") or "auto_with_baseline")
@@ -147,6 +148,13 @@ def _resolve_resume_sandbox(args: argparse.Namespace, history_path: Path) -> Non
     args.saved_roots = old_roots
     if args.profile is None:
         args.profile = latest.get("profile_applied")
+    if args.tier is None and latest.get("tier"):
+        args.tier = latest.get("tier")
+    prev_model = latest.get("model_applied")
+    if args.model is None and isinstance(prev_model, str) and prev_model and not prev_model.startswith("default"):
+        args.model = prev_model
+    if args.effort is None and latest.get("effort"):
+        args.effort = latest.get("effort")
     if args.sandbox is not None:
         return
     if latest.get("sandbox") == "danger-full-access":
@@ -292,7 +300,8 @@ def _wait_with_adapter(
     started_epoch: Optional[float] = None,
     stream_events: bool = True,
     dispatch_id: Optional[str] = None,
-) -> Tuple[int, bool, int, Optional[str]]:
+    max_steps: int = 80,
+) -> Tuple[int, bool, bool, int, Optional[str]]:
     offset = 0
     result_seen_at: Optional[float] = None
     result_is_error = False
@@ -400,7 +409,33 @@ def _wait_with_adapter(
         _drain_lines()
         if rc is not None:
             _flush_status("auditing", exit_code=rc)
-            return rc, False, step_count, last_action
+            return rc, False, False, step_count, last_action
+
+        if max_steps > 0 and step_count >= max_steps:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except OSError:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            _drain_lines()
+            _flush_status("auditing", exit_code=125)
+            return 125, False, True, step_count, last_action
 
         if (time.monotonic() - last_status_flush) >= 5.0:
             _flush_status("running")
@@ -430,7 +465,7 @@ def _wait_with_adapter(
             _drain_lines()
             final_rc = 1 if result_is_error else 0
             _flush_status("auditing", exit_code=final_rc)
-            return final_rc, True, step_count, last_action
+            return final_rc, True, False, step_count, last_action
 
         time.sleep(0.5)
 
@@ -569,6 +604,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--disallowed-tools", default=None, help="Extra disallowed tools appended to defaults.")
     parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold.")
     parser.add_argument("--max-budget-usd", type=float, default=None, help="Optional Claude --max-budget-usd cap.")
+    parser.add_argument("--max-steps", type=int, default=80, help="Hard per-dispatch tool-step cap to prevent runaway token burn (default: 80; 0 disables).")
     parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence where supported.")
     parser.add_argument("--readonly", action="store_true", help="Enforce strict read-only mode (auto-enabled when role_cfg.readonly is true).")
     parser.add_argument("--allowed-paths", action="append", default=[], help="Comma-separated or repeatable glob patterns for write fence audit.")
@@ -757,8 +793,10 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     t0 = time.monotonic()
     launch_error = None
     reaped_after_result = False
+    stopped_by_step_cap = False
     step_count = 0
     last_action = None
+    max_steps = args.max_steps if args.max_steps is not None else 80
     _append_history(history_path, "started", dispatch)
     base_status = {**dispatch, "dispatcher_pid": os.getpid(), "started_epoch": t0_epoch}
     _write_status_atomic(status_path, {**base_status, "state": "running"})
@@ -824,7 +862,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
                 "dispatch_id": dispatch["dispatch_id"],
                 **meta,
             })
-            rc, reaped_after_result, step_count, last_action = _wait_with_adapter(
+            rc, reaped_after_result, stopped_by_step_cap, step_count, last_action = _wait_with_adapter(
                 proc,
                 log_path,
                 adapter,
@@ -836,6 +874,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
                 started_epoch=t0_epoch,
                 stream_events=True,
                 dispatch_id=dispatch_id,
+                max_steps=max_steps,
             )
 
     process_exit_code = None if launch_error else proc.returncode
@@ -907,9 +946,12 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         "session_id": _audit_id(session_or_thread) if provider in {"claude", "agy"} else None,
         "thread_id": _audit_id(session_or_thread) if provider == "codex" else None,
         "reaped_after_result": reaped_after_result,
+        "stopped_by_step_cap": stopped_by_step_cap,
+        "max_steps": max_steps,
+        "step_count": step_count,
         "turn_index": prior_turns + 1,
         "heavy_cycles": heavy_cycles,
-        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= 4_000_000,
+        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= 4_000_000 or stopped_by_step_cap,
         "usage": usage_summary,
         # Blocked tool calls fail silently under `--permission-prompts none`; surfacing
         # them keeps a fenced-off officer from looking like a clean run.

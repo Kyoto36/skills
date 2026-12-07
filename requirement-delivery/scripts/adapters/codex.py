@@ -269,12 +269,13 @@ class CodexAdapter(BaseCLIAdapter):
             return [], None, None
 
         mtype = obj.get("type")
-        if mtype in ("item.started", "item.completed"):
+        # Count each Codex command/file_change once on `item.completed` (never double-count `item.started`).
+        if mtype == "item.completed":
             item = obj.get("item", {})
             if not isinstance(item, dict):
                 return [], None, None
             itype = item.get("type")
-            if itype == "agent_message" and mtype == "item.completed":
+            if itype == "agent_message":
                 txt = item.get("text") or item.get("message") or ""
                 if isinstance(txt, str):
                     for ln in txt.splitlines():
