@@ -424,6 +424,9 @@ class ClaudeAdapter(BaseCLIAdapter):
             cmd.extend(["--allowedTools", allowed_tools])
         if max_budget_usd is not None and max_budget_usd > 0:
             cmd.extend(["--max-budget-usd", str(max_budget_usd)])
+        max_turns = (extra_config or {}).get("max_turns")
+        if isinstance(max_turns, int) and max_turns > 0:
+            cmd.extend(["--max-turns", str(max_turns)])
 
         cmd.extend(["--add-dir", str(run_dir)])
         for extra in extra_add_dirs or []:
@@ -537,6 +540,10 @@ class ClaudeAdapter(BaseCLIAdapter):
         last_assistant: Optional[str] = None
         result_text: Optional[str] = None
         usage_summary: Optional[Dict[str, Any]] = None
+        # Track per-message usage from `assistant` events so even a SIGTERM/rc=125 run
+        # still reports accurate token consumption instead of `usage: null`.
+        seen_msg_usage: Dict[str, Dict[str, Any]] = {}
+        observed_models: set[str] = set()
         if not log_path.is_file():
             return None, None, None, None
 
@@ -557,8 +564,15 @@ class ClaudeAdapter(BaseCLIAdapter):
                     session_id = obj["session_id"]
                 mtype = obj.get("type")
                 if mtype == "assistant":
+                    msg_obj = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                    mid = str(msg_obj.get("id") or "")
+                    m_model = msg_obj.get("model")
+                    if isinstance(m_model, str) and m_model and not m_model.startswith("<"):
+                        observed_models.add(m_model)
+                    if mid and isinstance(msg_obj.get("usage"), dict):
+                        seen_msg_usage[mid] = msg_obj["usage"]
                     chunks: List[str] = []
-                    for blk in obj.get("message", {}).get("content", []):
+                    for blk in msg_obj.get("content", []):
                         if isinstance(blk, dict) and blk.get("type") == "text":
                             txt = str(blk.get("text", "")).strip()
                             if txt:
@@ -603,4 +617,18 @@ class ClaudeAdapter(BaseCLIAdapter):
                         "is_error": bool(obj.get("is_error")),
                         "permission_denials": _summarize_denials(obj.get("permission_denials")),
                     }
+        if usage_summary is None and seen_msg_usage:
+            in_t = sum(int(u.get("input_tokens") or 0) for u in seen_msg_usage.values())
+            cc_t = sum(int(u.get("cache_creation_input_tokens") or 0) for u in seen_msg_usage.values())
+            cr_t = sum(int(u.get("cache_read_input_tokens") or 0) for u in seen_msg_usage.values())
+            out_t = sum(int(u.get("output_tokens") or 0) for u in seen_msg_usage.values())
+            usage_summary = {
+                "num_turns": len(seen_msg_usage),
+                "input_tokens": in_t,
+                "cache_creation_tokens": cc_t,
+                "cache_read_tokens": cr_t,
+                "output_tokens": out_t,
+                "canonical_models": sorted(observed_models) or None,
+                "usage_partial": True,
+            }
         return session_id, last_milestone, (result_text or last_assistant), usage_summary

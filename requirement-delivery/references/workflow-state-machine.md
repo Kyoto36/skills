@@ -1,4 +1,4 @@
-# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.1.1`)
+# Workflow State Machine, Workspace & Cleanup Lifecycle (`v1.2.0`)
 
 本文件为 **全流程阶段状态机、工作区多仓隔离与围栏、执行期风险上报、快车道、会话粘性与三层清理** 的唯一权威（SSOT）。
 
@@ -11,11 +11,11 @@
 | **1.5** 自主设计 *(按需)* | **绘卷司** | Stage 1 需要出设计稿 | 提取 `design-baseline.json`，产出 `design-preview/`（屏内纯净 + 6 态 + 多语言）+ `02b-design-tokens.json` + `02a-design-spec.md` | **Gate 1.5** 用户定稿。仅设计（`ui_design_only`）记录确认和交付物，立即置 `completed`。其余需业务文档的场景由筹谋反推文档后进 Gate 1 | 不满意 -> 退回绘卷司低成本返工 |
 | **2** **Gate 1 审查** | **User** | Stage 1（及 1.5）就绪 | **首行强制输出 `【定性】` 亮牌卡片**（场景/难度/激活与跳过组织/精确模型）；审查业务口径、工作区与实测前置条件 | Stage 3（仅 `spec_only` 在此闭环） | 退回 Stage 1 / 1.5；等外部确认 -> `paused` |
 | **3** 设计/DAG/用例 | 工造司 & 督察司 | Gate 1 通过 | 跨端先冻结 `02d-interface-contract.md`；复杂多模块建 `task-graph.json`（用 `task_graph.py` 校验）；督察司前置 1–3 条高风险断言再写 `03-test-cases.md` | Stage 4 | 发现重大新风险 -> 暂停受影响部分经 `筹谋/枢密 -> 用户` 上报 |
-| **4** 开发与自测 | 工造司 | 契约/设计就绪 | 在 `allowed_paths` 与隔离分片（同仓默认串行，用户明确要求 worktree 时可用 `--isolate-shard`）内编码，日志重定向采样、同步旧断言、跑通 `verify_cmd`，写 `04` 报告 | `standard`/`complex` -> **Stage 4R**；`feature_lite` -> Stage 5 | 自测未过 -> 内部修通；越界/依赖仓污染 -> 拦截修正 |
-| **4R** **微门禁审校** *(按需)* | **御史司** (`readonly=true`) | Stage 4 自测通过 | **硬只读**审查 `git diff`（契约/Tokens/旧单测/并发安全/越界），产出 `04r-code-review.md` | `PASS` -> Stage 5 | `CHANGES_REQUESTED` -> 退回 Stage 4 修 `BLOCKER` |
+| **4** 开发与自测 | 工造司 | 契约/设计就绪 | 在 `allowed_paths` 与隔离分片（同仓默认串行，用户明确要求 worktree 时可用 `--isolate-shard`）内编码，遵守 Narrow Task（≤5 文件目标）与 No-Slop 红线，日志重定向采样、同步旧断言、跑通 `verify_cmd`，写 `04` 报告；**收尾先跑 0-Token `preflight_gate.py`** | `preflight` 过且 `standard`/`complex` -> **Stage 4R**；`feature_lite` -> Stage 5 | `preflight` 命中 No-Slop/未授权脚本或自测未过 -> 直接退回工造司修正；越界/依赖仓污染 -> 拦截修正 |
+| **4R** **微门禁审校** *(按需)* | **御史司** (`readonly=true`) | `preflight_gate.py` 通过 | **硬只读**结合 `preflight` 摘要审查 `git diff`（架构/契约/Tokens/旧单测/并发安全/新增工具脚本归属），产出 `04r-code-review.md` | `PASS` -> Stage 5 | `CHANGES_REQUESTED` -> 退回 Stage 4 修 `BLOCKER` |
 | **5** **Gate 2 验收** | 督察司 *(`simple` 无真机小改: 枢密司)* | Stage 3B & 4/4R 完成 | `simple` 单仓 ≤3 文件且无真机需求时，由**枢密司直接核 `git diff` + 本地独立复跑自动化单测**完成 Gate 2；其余由督察司 **Diff 优先** + 官方真机/自动化实测，产出 `05-qa-acceptance-report.md` | Stage 6 | `FAIL` -> 退回 Stage 4（按需自动升档模型）；触发熔断 -> 升级用户 |
 | **6** **Gate 3 验收** | 筹谋司 & **绘卷司** | Gate 2 `PASS`（或用户接受待验项） | 筹谋核 AC 与业务闭环；有 UI 时绘卷对照 `evidence/` 与 Tokens 产出 `06b-design-qa.md`；合写 `06-requirement-acceptance.md` | Stage 7 | `FAIL` -> 退回 Stage 4（先改 Demo 再重出文档）并重走 Gate 2->3 |
-| **7** **Gate 4 收尾** | **User** -> 枢密司 | Gate 3 通过 | 呈报 `01`–`06`、分仓 diff 与清理清单；按用户明确授权逐仓提交，登记实际版本与逐项证据后清理，置 `meta.json` `completed` | `COMPLETED` | 微调 -> 按性质退回 Stage 1 / 4 |
+| **7** **Gate 4 收尾** | **User** -> 枢密司 | Gate 3 通过 | 呈报 `01`–`06`、分仓 diff、**新增工具脚本三桶清单**（确认随仓保留 vs `_tmp/` 清理）与 **Error -> Harness 复盘（若发生返工/漏测，提炼 1 条可沉淀护栏供拍板）**；按用户明确授权逐仓提交，登记实际版本与逐项证据后清理，置 `meta.json` `completed` | `COMPLETED` | 微调 -> 按性质退回 Stage 1 / 4 |
 
 ## 2. 工作区供应、只读依赖防污染与风险上报（SSOT）
 

@@ -183,8 +183,10 @@ class AgyAdapter(BaseCLIAdapter):
                     t = ln.strip()
                     if t.startswith("[MILESTONE]"):
                         milestones.append(t)
+            # Only count completed steps (state == "DONE"), never streaming ACTIVE text_delta frames!
             stype = su.get("step_type")
-            if stype and stype != "user_input":
+            state = str(su.get("state") or "").upper()
+            if state == "DONE" and stype and stype != "user_input":
                 action = f"agy:{stype}"
         return milestones, action, None
 

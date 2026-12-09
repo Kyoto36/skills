@@ -645,7 +645,10 @@ def build_command_for_role(
         readonly=readonly,
         extra_add_dirs=add_dirs,
         max_budget_usd=args.max_budget_usd,
-        extra_config={"output_last_message": args.final_file},
+        extra_config={
+            "output_last_message": args.final_file,
+            "max_turns": args.max_steps if (provider == "claude" and isinstance(args.max_steps, int) and args.max_steps > 0) else None,
+        },
     )
     meta["routing_source"] = routing_source
     meta["tier"] = args.tier
@@ -802,6 +805,7 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
             _resolve_resume_sandbox(args, history_path)
         argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)
         meta["repo_readonly"] = bool(repo_readonly or strict_readonly)
+        meta["allow_non_git_workspace"] = "ui_prototype" in (role_cfg.get("capabilities") or []) and not strict_readonly
         if provider == "codex" and meta.get("profile_warning"):
             raise ValueError(meta["profile_warning"])
         if provider == "codex" and meta.get("sandbox") == "workspace-write":
@@ -907,8 +911,11 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         try:
             for repo in [effective_workspace, *map(Path, readonly_deps)]:
                 state = snapshot(repo)
-                if state is None and (repo != effective_workspace or args.allowed_paths or meta.get("readonly")):
-                    raise AuditError(f"Cannot audit non-Git directory: {repo}")
+                if state is None:
+                    if repo == effective_workspace and meta.get("allow_non_git_workspace"):
+                        continue
+                    if repo != effective_workspace or args.allowed_paths or meta.get("readonly"):
+                        raise AuditError(f"Cannot audit non-Git directory: {repo}")
                 if state is not None:
                     before[repo] = state
             audit_available = bool(before)

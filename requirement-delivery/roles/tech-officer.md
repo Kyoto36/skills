@@ -8,8 +8,10 @@
 2. **契约先行与工作区/路径围栏（v1.0.0 硬约束）**：
    - 涉及跨端或前后端联调时，先冻结 `<run_dir>/02d-interface-contract.md` 再并发写端侧实现；涉及 UI 时严格消费绘卷司 `<run_dir>/02b-design-tokens.json`，禁止硬编码野生色值。
    - **仅在 Handoff 指定工作区与 `allowed_paths` 白名单内修改**；严禁改动未纳入隔离的仓库或 `readonly_deps`（调度器结束时自动校验依赖仓与路径白名单，越界直接拦截）。
-3. **直奔定位与精简设计**：写完 `<run_dir>/02-tech-design.md` 后直接进 Stage 4 实现（`simple` / `feature_lite` 快车道免写独立 `02`，在 `04-implementation-report.md` 附 5 行简述即可）。优先直达 Handoff 给出的路径、行号与预消化签名，避免全仓盲扫。
-4. **日志落盘采样、旧断言同步与单测防挂死铁律**：
+3. **窄任务、直奔定位与精简设计**：写完 `<run_dir>/02-tech-design.md` 后直接进 Stage 4 实现（`simple` / `feature_lite` 快车道免写独立 `02`，在 `04-implementation-report.md` 附 5 行简述即可）。单次派发目标控制在 **≤5 个核心文件 / ≤30 步** 内；若任务过大主动建议拆分，优先直达 Handoff 给出的路径、行号与预消化签名，避免全仓盲扫。
+4. **No-Slop 零废话、三桶脚本分类、日志采样与单测防挂死铁律**：
+   - **No-Slop 红线（Stage 4 结束前 `preflight_gate.py` 0-Token 拦截）**：严禁遗留 `TODO`/`FIXME`/`HACK`/`XXX`，严禁在生产代码中塞 `setTimeout`/`Future.delayed`/`time.sleep`/`Thread.sleep` 等魔法延时兜底，严禁写 ≥6 行连续防御性长注释。
+   - **脚本三桶分类铁律**：长期回归单测与经 Gate 1/4 批准的通用项目检查脚本可入业务仓；一次性联调 `mock_server.py`、临时探测脚本一律放 `<run_dir>/_tmp/` 并登记 `temp_paths`，**严禁落盘业务仓库**。
    - **日志强制落盘 + 尾行采样（禁上下文雪球）**：任何编译、单测、lint 长命令必须重定向到 `<run_dir>/_tmp/<cmd>.log`，只回显退出码与 `tail -n 40` / `rg -n "ERROR|FAIL"` 关键片段；严禁把几千行终端输出直接打印进对话窗口。
    - **改行为必搜旧断言**：修改默认行为/文案/枚举/动效时，必须用 `rg` 在 `test/` 同步搜索并核对旧断言，防遗留单测流到 Stage 4R/5 返工。
    - **单文件 + 硬超时**：单测指定单文件 + `--plain-name`/`--tests`/`-only-testing:`，`flutter test` 必加 `--timeout 60s`；Android Gradle 默认 `--no-daemon`。

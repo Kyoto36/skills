@@ -24,6 +24,7 @@ from adapters.codex import CodexAdapter
 from adapters.custom import CustomAdapter
 import dispatch_officer
 import install
+import preflight_gate
 import probe_env
 import task_graph
 import watch_milestone
@@ -658,6 +659,191 @@ class WatcherAndInstallTests(unittest.TestCase):
             self.assertNotIn("carbon", migrated["roles"]["design_officer"]["default_routing"]["standard"]["model"])
             self.assertNotIn("astra", migrated["roles"]["qa_officer"]["default_routing"]["standard"]["model"])
             self.assertNotIn("opus", migrated["roles"]["review_officer"]["default_routing"]["complex_plan"]["model"])
+
+    def test_agy_extract_activity_ignores_streaming_active_chunks(self) -> None:
+        adapter = AgyAdapter()
+        active_chunk = json.dumps({
+            "event": "step_update",
+            "step_update": {"step_type": "planner_response", "state": "ACTIVE", "text_delta": "hello"},
+        })
+        done_step = json.dumps({
+            "event": "step_update",
+            "step_update": {"step_type": "view_file", "state": "DONE"},
+        })
+        user_step = json.dumps({
+            "event": "step_update",
+            "step_update": {"step_type": "user_input", "state": "DONE"},
+        })
+        _, action, _ = adapter.extract_activity(active_chunk)
+        self.assertIsNone(action)
+        _, action, _ = adapter.extract_activity(done_step)
+        self.assertEqual(action, "agy:view_file")
+        _, action, _ = adapter.extract_activity(user_step)
+        self.assertIsNone(action)
+
+    def test_claude_max_turns_and_partial_usage_recovery(self) -> None:
+        adapter = ClaudeAdapter()
+        with mock.patch("adapters.claude._has_api_token", return_value=(True, "env:ANTHROPIC_AUTH_TOKEN")), \
+             mock.patch("adapters.claude._load_claude_settings", return_value=(Path("/tmp/fake-settings.json"), {"env": {"ANTHROPIC_AUTH_TOKEN": "x"}})):
+            cmd, _ = adapter.build_command(
+                prompt_text="hi",
+                workspace="/tmp/ws",
+                run_dir="/tmp/run",
+                role_cfg={"slim_bare_mode": True},
+                model="claude-sonnet-5-5",
+                effort="medium",
+                readonly=False,
+                extra_config={"max_turns": 60},
+            )
+            idx = cmd.index("--max-turns")
+            self.assertEqual(cmd[idx + 1], "60")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "partial.jsonl"
+            events = [
+                {"type": "system", "subtype": "init", "session_id": "sess-99", "model": "claude-sonnet-5-5"},
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_1",
+                        "content": [{"type": "text", "text": "step 1"}],
+                        "usage": {"input_tokens": 100, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 300, "output_tokens": 50},
+                    },
+                },
+                # Duplicate message.id should deduplicate instead of double counting
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_1",
+                        "content": [{"type": "text", "text": "step 1"}],
+                        "usage": {"input_tokens": 100, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 300, "output_tokens": 50},
+                    },
+                },
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": "msg_2",
+                        "content": [{"type": "text", "text": "step 2"}],
+                        "usage": {"input_tokens": 150, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 500, "output_tokens": 80},
+                    },
+                },
+            ]
+            log.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            sess_id, _, _, usage = adapter.summarize_log(log)
+            self.assertEqual(sess_id, "sess-99")
+            self.assertIsNotNone(usage)
+            assert usage is not None
+            self.assertTrue(usage["usage_partial"])
+            self.assertEqual(usage["input_tokens"], 250)
+            self.assertEqual(usage["cache_creation_tokens"], 200)
+            self.assertEqual(usage["cache_read_tokens"], 800)
+            self.assertEqual(usage["output_tokens"], 130)
+
+    def test_watch_milestone_log_bloat_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            tmp_dir = run_dir / "_tmp"
+            tmp_dir.mkdir(parents=True)
+            log_file = tmp_dir / "t1.jsonl"
+            # Write > 2 KB to trigger a low 1 KB threshold
+            log_file.write_text(("x" * 2048) + "\n", encoding="utf-8")
+            (tmp_dir / "t1.status.json").write_text(json.dumps({
+                "tag": "t1",
+                "dispatch_id": "d-logbloat",
+                "role": "tech_officer",
+                "scope": "default",
+                "provider": "claude",
+                "state": "running",
+                "pid": os.getpid(),
+                "started_epoch": 1000.0,
+                "step_count": 5,
+                "last_action": "Bash: flutter test",
+            }), encoding="utf-8")
+            res = watch_milestone.watch_run_dir(
+                run_dir=run_dir,
+                timeout_seconds=2.0,
+                prefix="[MILESTONE]",
+                poll_interval=0.2,
+                coalesce_seconds=0.1,
+                startup_grace_seconds=0.2,
+                log_warn_bytes=1024,
+            )
+            ttypes = {t["type"] for t in res["triggers"]}
+            self.assertIn("log_bloat_warning", ttypes)
+
+    def test_preflight_gate_detects_slop_and_new_tooling_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+            (repo / "app.dart").write_text("void main() {}\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+            # Introduce TODO, magic delay, and a 7-line defensive comment block
+            (repo / "app.dart").write_text(
+                "void main() async {\n"
+                "  // line 1\n"
+                "  // line 2\n"
+                "  // line 3\n"
+                "  // line 4\n"
+                "  // line 5\n"
+                "  // line 6\n"
+                "  // TODO: fix later\n"
+                "  await Future.delayed(Duration(milliseconds: 500));\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            # Add an untracked tooling script that needs Gate 4 approval
+            (repo / "mock_server.py").write_text("print('mock')\n", encoding="utf-8")
+
+            report = preflight_gate.run_preflight(repo, max_files_warn=1, run_checks=False)
+            self.assertFalse(report["passed"])
+            rules = {f["type"] for f in report["slop_findings"]}
+            self.assertIn("todo_marker", rules)
+            self.assertIn("magic_delay", rules)
+            self.assertIn("long_comment_block", rules)
+            self.assertIn("mock_server.py", report["new_tooling_files_need_approval"])
+            self.assertIsNotNone(report["narrow_task_warning"])
+
+    def test_dispatch_allows_non_git_workspace_for_design_officer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "non-git-design-dir"
+            ws.mkdir()
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            prompt_file = run_dir / "p.txt"
+            prompt_file.write_text("design preview", encoding="utf-8")
+
+            cfg_file = Path(tmp) / "roles.json"
+            cfg_file.write_text(json.dumps({
+                "schema_version": "1.0.0",
+                "roles": {
+                    "design_officer": {
+                        "binding_type": "cli_tool",
+                        "provider": "custom",
+                        "capabilities": ["ui_prototype", "design_qa"],
+                        "readonly": False,
+                        "invocation_template": ["python3", "-c", "print('ok')"],
+                        "default_routing": {"standard": {"model": "mock-model", "effort": "medium"}},
+                    }
+                },
+            }), encoding="utf-8")
+
+            # Should not fail with rc=2 (non-git workspace AuditError)
+            rc = dispatch_officer.main([
+                "--config", str(cfg_file),
+                "--role", "design_officer",
+                "--tag", "design-test",
+                "--scope", "ui",
+                "--tier", "standard",
+                "--workspace", str(ws),
+                "--run-dir", str(run_dir),
+                "--prompt-file", str(prompt_file),
+            ])
+            self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

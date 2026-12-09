@@ -234,6 +234,7 @@ def watch_run_dir(
     coalesce_seconds: float = 1.8,
     startup_grace_seconds: float = 12.0,
     step_warn_threshold: int = 45,
+    log_warn_bytes: int = int(1.5 * 1024 * 1024),
 ) -> Dict[str, Any]:
     tmp_dir = run_dir / "_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -321,6 +322,7 @@ def watch_run_dir(
                     "finished_reported": False,
                     "loop_warned": False,
                     "step_warned": False,
+                    "log_bloat_warned": False,
                 },
             )
 
@@ -338,6 +340,15 @@ def watch_run_dir(
             if log_p.is_file():
                 try:
                     fsize = log_p.stat().st_size
+                    if is_running and log_warn_bytes > 0 and fsize >= log_warn_bytes and not entry.get("log_bloat_warned"):
+                        entry["log_bloat_warned"] = True
+                        triggers.append({
+                            "type": "log_bloat_warning",
+                            "tag": tag,
+                            "role": st.get("role"),
+                            "scope": st.get("scope"),
+                            "detail": f"Log size reached {round(fsize / (1024 * 1024), 2)} MB (risk of severe context/token bloat).",
+                        })
                     cur_off = int(entry.get("offset") or 0)
                     if fsize < cur_off:
                         cur_off = 0
@@ -493,6 +504,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--prefix", default="[MILESTONE]", help="Milestone marker prefix.")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="OS sleep interval inside watcher process.")
     parser.add_argument("--step-warn", type=int, default=45, help="Emit bloat_warning when step_count hits threshold.")
+    parser.add_argument("--log-warn-mb", type=float, default=1.5, help="Emit log_bloat_warning when officer JSONL exceeds size in MB (default: 1.5).")
     args = parser.parse_args(argv)
 
     result = watch_run_dir(
@@ -501,6 +513,7 @@ def main(argv: List[str] | None = None) -> int:
         prefix=args.prefix,
         poll_interval=args.poll_interval,
         step_warn_threshold=args.step_warn,
+        log_warn_bytes=int(max(0.0, args.log_warn_mb) * 1024 * 1024),
     )
     os.write(sys.stdout.fileno(), (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
     return 0

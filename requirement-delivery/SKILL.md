@@ -1,7 +1,7 @@
 ---
 name: requirement-delivery
 description: >-
-  【三司会审 v1.1.1】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
+  【三司会审 v1.2.0】EXPLICIT INVOCATION ONLY for new runs — do NOT auto-trigger
   for normal coding, feature requests, doc reading, or Figma tasks. Activate ONLY
   when the user explicitly says 「三司会审」, 「三官会审」, `requirement-delivery`,
   or the 筹谋司/绘卷司/工造司/御史司/督察司 workflow, OR automatically continue
@@ -10,7 +10,7 @@ description: >-
   Artifacts (or when resuming a `paused` run).
 ---
 
-# 三司会审 (`requirement-delivery` v1.1.1)
+# 三司会审 (`requirement-delivery` v1.2.0)
 
 > **Trigger**: Do NOT auto-start unless explicitly requested. Once started, stay locked inside this workflow until the applicable final gate sets `meta.json` `completed` or user cancels (`aborted`).
 
@@ -43,7 +43,7 @@ Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for
 | **1 / 1.5** | 筹谋司 & 绘卷司 | `bugfix`/`tech_refactor` skip `doc_output_skill` & Demo; one-liner w/ major UI (no Figma) delegates sole Demo + Tokens to **绘卷司** -> Gate 1.5 (close `ui_design_only` here) -> 筹谋司 generates PRD for continuing runs; Figma inputs **never redraw Demo** (optional Tokens/edge-state supplement only). | [role-dispatch.md](./references/role-dispatch.md) · [requirement-officer.md](./roles/requirement-officer.md) · [design-officer.md](./roles/design-officer.md) |
 | **2** | **User (Gate 1)** | **First line MUST show the `【定性】` card** (scenario, difficulty, active vs skipped officers, exact models); approve PRD/Demo, workspace/shards & test prerequisites (`spec_only` closes here; PM wait -> `paused`). | [workflow-state-machine.md](./references/workflow-state-machine.md) · [scenario-profiles.md](./references/scenario-profiles.md) |
 | **3** | 工造司 & 督察司 | Freeze `02d-interface-contract.md` if cross-end; build `task-graph.json` (`task_graph.py`) for multi-module work; pass `--repo-readonly` for Stage 3A pure design & Stage 3B test-case authoring so both run in full parallel without blocking Stage 4 writers; 督察司 delivers 1–3 high-risk assertions first, then `03-test-cases.md`. | [role-dispatch.md](./references/role-dispatch.md) · [cli-runtime.md](./references/cli-runtime.md) / [session-runtime.md](./references/session-runtime.md) |
-| **4 / 4R** | 工造司 -> **御史司** | 工造司 implements within `allowed_paths` (same-repo writes serial unless worktrees requested), logs to `_tmp/*.log`, passes `verify_cmd`; **御史司 (`readonly=true`)** audits `git diff` -> `04r-code-review.md` before slow device QA. | [tech-officer.md](./roles/tech-officer.md) · [review-officer.md](./roles/review-officer.md) |
+| **4 / 4R** | 工造司 -> `preflight_gate.py` -> **御史司** | 工造司 implements narrow tasks within `allowed_paths` (No-Slop, one-off scripts only in `_tmp/`, logs to `_tmp/*.log`), passes `verify_cmd`; **枢密司 runs 0-Token `preflight_gate.py`** to catch slop/unapproved scripts; **御史司 (`readonly=true`)** audits `git diff` -> `04r-code-review.md` before slow device QA. | [tech-officer.md](./roles/tech-officer.md) · [review-officer.md](./roles/review-officer.md) |
 | **5** | 督察司 *(或 `simple` 极简由枢密司直验)* **(Gate 2)** | `simple` single-repo ≤3-file non-device tasks: **枢密司** directly audits `git diff` + re-runs unit tests locally (skipping external QA CLI cold start); otherwise **督察司** runs diff-first official/device QA (`05-qa-acceptance-report.md`). | [qa-officer.md](./roles/qa-officer.md) · [verification-matrix.md](./references/verification-matrix.md) |
 | **6** | 筹谋司 & 绘卷司 **(Gate 3)** | Verify AC (`06-requirement-acceptance.md`) + Design QA against `evidence/` & Tokens; sync Demo + regen doc if changed. | [requirement-officer.md](./roles/requirement-officer.md) · [design-officer.md](./roles/design-officer.md) |
-| **7** | **User (Gate 4)** -> 枢密司 | Present `01`–`06`, diffs & cleanup list; record authorized commits and per-item evidence in `meta.json.verification.items` before 3-Layer Cleanup (`completed` / `aborted`). | [workflow-state-machine.md](./references/workflow-state-machine.md) |
+| **7** | **User (Gate 4)** -> 枢密司 | Present `01`–`06`, diffs, **3-bucket tooling script list**, optional **1-item Error->Harness** rule & cleanup list; record authorized commits and per-item evidence in `meta.json.verification.items` before 3-Layer Cleanup (`completed` / `aborted`). | [workflow-state-machine.md](./references/workflow-state-machine.md) |

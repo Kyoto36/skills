@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Installer & configurator for `requirement-delivery` v1.1.1.
+"""Installer & configurator for `requirement-delivery` v1.2.0.
 
-Key v1.1.1 capabilities:
+Key v1.2.0 capabilities:
 - Zero-token pre-scan via `probe_env.py` before asking questions (shows exact
   installed CLIs, readiness, exact model IDs, efforts, and profiles).
 - Supports `--preset standard` (core 5+1 officers) and `--preset classic` (3 officers).
@@ -530,7 +530,7 @@ def main(argv: List[str] | None = None) -> int:
     roles_output.parent.mkdir(parents=True, exist_ok=True)
     roles_output.write_text(rendered_json, encoding="utf-8")
 
-    print(f"Installed requirement-delivery v1.1.1 to: {target}")
+    print(f"Installed requirement-delivery v1.2.0 to: {target}")
     print(f"Role configuration written to:         {roles_output}")
     return 0
 

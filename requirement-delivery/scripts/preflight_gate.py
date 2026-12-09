@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Zero-Token deterministic preflight gate for `requirement-delivery` v1.2.0.
+
+Inspired by Trust Engineering (Poteto / `@poteto`):
+1. Runs deterministic checks BEFORE waking the LLM review officer (`review_officer`).
+2. Scans uncommitted `git diff` + untracked files for "slop" signals:
+   - Newly introduced `TODO` / `FIXME` / `HACK` / `XXX` markers
+   - Magic sleep / arbitrary delay workarounds (`setTimeout`, `Future.delayed`, `time.sleep`, `Thread.sleep`)
+   - Long consecutive comment blocks (>=5 lines) that often indicate defensive slop comments
+3. Enforces the 3-Bucket Script Governance rule:
+   - Highlights any newly added `.py`, `.sh`, or lint/CI config files so Gate 4 explicitly
+     decides whether they belong in the project repo (Bucket 1) or should be moved to `_tmp/` (Bucket 3).
+4. Optionally runs auto-detected stack static checks (`--run-checks`) with output capped.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+TODO_RE = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
+DELAY_RE = re.compile(r"(?:\bsetTimeout\s*\(|\bFuture\.delayed\s*\(|\btime\.sleep\s*\(|\bThread\.sleep\s*\(|\bTask\.sleep\s*\()")
+COMMENT_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*)")
+
+TOOLING_EXTENSIONS = {".py", ".sh", ".bash", ".zsh"}
+TOOLING_FILENAMES = {
+    "analysis_options.yaml",
+    "ruff.toml",
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "pyproject.toml",
+    ".flake8",
+    ".pre-commit-config.yaml",
+    "Makefile",
+}
+
+
+def _run_git(repo: Path, args: List[str], timeout: float = 10.0) -> Tuple[int, str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        stdin=subprocess.DEVNULL,
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+    )
+    return res.returncode, res.stdout or ""
+
+
+def _is_tooling_file(rel_path: str) -> bool:
+    p = Path(rel_path)
+    if p.name in TOOLING_FILENAMES:
+        return True
+    if p.suffix.lower() in TOOLING_EXTENSIONS and (
+        "scripts/" in rel_path or "tools/" in rel_path or "/" not in rel_path or "mock" in p.name.lower()
+    ):
+        return True
+    if rel_path.startswith(".github/workflows/"):
+        return True
+    return False
+
+
+def _scan_added_lines(file_path: str, added_lines: List[Tuple[int, str]]) -> List[Dict[str, Any]]:
+    findings: List[Dict[str, Any]] = []
+    comment_streak = 0
+    comment_start = 0
+    is_test_file = any(tok in file_path.lower() for tok in ("test/", "tests/", "_test.", ".test.", ".spec."))
+
+    for lineno, text in added_lines:
+        if TODO_RE.search(text):
+            findings.append({"type": "todo_marker", "file": file_path, "line": lineno, "snippet": text.strip()[:120]})
+        if not is_test_file and DELAY_RE.search(text):
+            findings.append({"type": "magic_delay", "file": file_path, "line": lineno, "snippet": text.strip()[:120]})
+        if COMMENT_LINE_RE.match(text):
+            if comment_streak == 0:
+                comment_start = lineno
+            comment_streak += 1
+        else:
+            if comment_streak >= 6:
+                findings.append({
+                    "type": "long_comment_block",
+                    "file": file_path,
+                    "line": comment_start,
+                    "snippet": f"{comment_streak} consecutive comment lines (check for defensive slop comments)",
+                })
+            comment_streak = 0
+
+    if comment_streak >= 6:
+        findings.append({
+            "type": "long_comment_block",
+            "file": file_path,
+            "line": comment_start,
+            "snippet": f"{comment_streak} consecutive comment lines (check for defensive slop comments)",
+        })
+    return findings
+
+
+def _parse_unified_diff(diff_text: str) -> Dict[str, List[Tuple[int, str]]]:
+    by_file: Dict[str, List[Tuple[int, str]]] = {}
+    cur_file: Optional[str] = None
+    cur_line = 0
+    for raw in diff_text.splitlines():
+        if raw.startswith("+++ b/"):
+            cur_file = raw[6:].strip()
+            by_file.setdefault(cur_file, [])
+        elif raw.startswith("@@ "):
+            m = re.search(r"\+(\d+)", raw)
+            cur_line = int(m.group(1)) if m else 0
+        elif cur_file and raw.startswith("+") and not raw.startswith("+++"):
+            by_file[cur_file].append((cur_line, raw[1:]))
+            cur_line += 1
+        elif cur_file and not raw.startswith("-"):
+            cur_line += 1
+    return by_file
+
+
+def _run_stack_checks(repo: Path) -> List[Dict[str, Any]]:
+    checks: List[Dict[str, Any]] = []
+    if (repo / "pubspec.yaml").is_file() and shutil.which("flutter"):
+        res = subprocess.run(
+            ["flutter", "analyze", "--no-pub"],
+            cwd=str(repo),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=120,
+        )
+        tail = "\n".join(((res.stdout or "") + "\n" + (res.stderr or "")).strip().splitlines()[-20:])
+        checks.append({"tool": "flutter analyze --no-pub", "exit_code": res.returncode, "passed": res.returncode == 0, "tail": tail})
+    if ((repo / "pyproject.toml").is_file() or (repo / "ruff.toml").is_file()) and shutil.which("ruff"):
+        res = subprocess.run(
+            ["ruff", "check", "."],
+            cwd=str(repo),
+            stdin=subprocess.DEVNULL,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+        tail = "\n".join(((res.stdout or "") + "\n" + (res.stderr or "")).strip().splitlines()[-20:])
+        checks.append({"tool": "ruff check .", "exit_code": res.returncode, "passed": res.returncode == 0, "tail": tail})
+    return checks
+
+
+def run_preflight(repo: Path, run_checks: bool = False, max_files_warn: int = 5) -> Dict[str, Any]:
+    rc_top, top_out = _run_git(repo, ["rev-parse", "--show-toplevel"])
+    if rc_top != 0:
+        return {"event": "preflight_gate", "repo": str(repo), "is_git": False, "passed": True, "warnings": ["Non-Git directory skipped."]}
+
+    repo_root = Path(top_out.strip())
+    _, status_out = _run_git(repo_root, ["status", "--porcelain", "-uall"])
+    changed_files: List[str] = []
+    added_files: List[str] = []
+    for ln in status_out.splitlines():
+        if len(ln) < 4:
+            continue
+        code = ln[:2]
+        fp = ln[3:].strip().strip('"')
+        if " -> " in fp:
+            fp = fp.split(" -> ", 1)[1].strip()
+        changed_files.append(fp)
+        if "?" in code or "A" in code:
+            added_files.append(fp)
+
+    _, diff_out = _run_git(repo_root, ["diff", "--unified=0", "HEAD"])
+    added_by_file = _parse_unified_diff(diff_out)
+
+    # Also inspect untracked text files for slop signals
+    for fp in added_files:
+        if fp not in added_by_file:
+            full = repo_root / fp
+            if full.is_file() and full.stat().st_size <= 256_000:
+                try:
+                    lines = full.read_text(encoding="utf-8").splitlines()
+                    added_by_file[fp] = [(i + 1, l) for i, l in enumerate(lines)]
+                except Exception:
+                    pass
+
+    slop_findings: List[Dict[str, Any]] = []
+    for fp, lines in sorted(added_by_file.items()):
+        slop_findings.extend(_scan_added_lines(fp, lines))
+
+    new_tooling_files = sorted(fp for fp in added_files if _is_tooling_file(fp))
+    scope_warning = (
+        f"Changed {len(changed_files)} files (exceeds narrow-task target of <= {max_files_warn} files)."
+        if len(changed_files) > max_files_warn
+        else None
+    )
+
+    stack_checks = _run_stack_checks(repo_root) if run_checks else []
+    checks_ok = all(c["passed"] for c in stack_checks)
+    passed = checks_ok and len(slop_findings) == 0
+
+    return {
+        "event": "preflight_gate",
+        "repo": str(repo_root),
+        "is_git": True,
+        "changed_file_count": len(changed_files),
+        "changed_files": changed_files,
+        "narrow_task_warning": scope_warning,
+        "new_tooling_files_need_approval": new_tooling_files,
+        "slop_findings_count": len(slop_findings),
+        "slop_findings": slop_findings[:30],
+        "stack_checks": stack_checks,
+        "passed": passed,
+    }
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="0-Token deterministic preflight gate (No-Slop + 3-Bucket script audit + stack checks).")
+    parser.add_argument("--repo", required=True, help="Target Git repository directory.")
+    parser.add_argument("--run-checks", action="store_true", help="Also run auto-detected stack static checks (e.g. flutter analyze, ruff).")
+    parser.add_argument("--max-files-warn", type=int, default=5, help="Warn if changed files exceed narrow-task target (default: 5).")
+    args = parser.parse_args(argv)
+
+    res = run_preflight(Path(args.repo).expanduser().resolve(), run_checks=args.run_checks, max_files_warn=args.max_files_warn)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("passed") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

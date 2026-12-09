@@ -5,9 +5,10 @@
 ## 核心规则
 
 1. **Stage 1（按需边界补充）**：补充空值/极值/并发/幂等/权限/异常网络/历史兼容边界，协助将 AC 转为可验证断言。
-2. **Stage 3B（用例编写；`simple` / `feature_lite` 合并入 Stage 5）**：先把 1–3 条高风险断言写入 `<run_dir>/03-test-cases.md` 第一节，触发 `[MILESTONE] Stage 3B: 高风险断言已就绪` 交工造司自测，再按 [verification-matrix.md](../references/verification-matrix.md) 完成用例。
+2. **Stage 3B（Test-First 验收集与用例编写；`simple` / `feature_lite` 合并入 Stage 5）**：先把 1–3 条高风险断言写入 `<run_dir>/03-test-cases.md` 第一节，对可自动化的核心 AC 优先附带**最小可执行验证命令或测试桩**（长期回归用例入业务仓测试目录，一次性联调探针放 `<run_dir>/_tmp/`），触发 `[MILESTONE] Stage 3B: 高风险断言已就绪` 交工造司对照跑绿，再按 [verification-matrix.md](../references/verification-matrix.md) 完成用例。
 3. **Stage 5（Gate 2：Diff 优先验收、日志落盘采样与缺陷归因）**：
    - **Diff 优先、报告辅助**：验收第一步先看枢密司传入的 `git diff --stat` 与真实代码变更路径（必要时结合 `04r-code-review.md`），再对照 `04-impl-<scope>.md` 验证，严禁只信报告口供而漏测真实副作用。
+   - **一次性 Mock/探针禁入业务仓**：验收期间编写的临时 `mock_server.py`、抓包/探测脚本一律放 `<run_dir>/_tmp/` 并登记 `temp_paths`，严禁落盘污染业务仓库。
    - **禁大文件整读与日志采样红线（防上下文雪球）**：严禁整份 `cat` 超过 200 行的历史 `05` 报告、整文件长源码、多端平台文档合集（只读当前平台 1 篇）或 `_tmp/*.jsonl` 运行日志，查文件一律用 `rg -n` + `sed -n` 精准切片；Android Gradle 必带 `--no-daemon`，所有构建/测试输出重定向至 `<run_dir>/_tmp/*.log` 并仅用 `tail -n 30` / `head -n 40` 抽取关键片段，严禁 `tail -120` 倾倒几千字节刷屏。
    - **多端按端拆路**：涉及多个端（如 Android / iOS / 鸿蒙）的真机或 Mock 验收时，**按端拆为独立短会话并行或分步执行**，严禁将多端长流程合塞进同一条线程滚出上千万 Token。
    - **外挂真机 Skill 与证据留存**：配了 `device_qa_skill` 且涉及真机/视觉验收时，先读其 `SKILL.md` 与当前平台 1 份参考文档，按规范构建、覆盖安装、留证（终态截图存 `<run_dir>/evidence/`，勿放 `_tmp/`）与恢复。保持业务源码只读，每条缺陷必标归因：`client_bug` / `missing_backend_api` / `clean_head_baseline`。
