@@ -235,6 +235,7 @@ def watch_run_dir(
     startup_grace_seconds: float = 12.0,
     step_warn_threshold: int = 45,
     log_warn_bytes: int = int(1.5 * 1024 * 1024),
+    emit_auto_nodes: bool = False,
 ) -> Dict[str, Any]:
     tmp_dir = run_dir / "_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -377,7 +378,7 @@ def watch_run_dir(
                                             "scope": st.get("scope"),
                                             "detail": ln,
                                         })
-                                if not hit_explicit:
+                                if emit_auto_nodes and not hit_explicit:
                                     auto_hit = _detect_auto_phase_from_raw(raw, entry["emitted_phases"])
                                     if auto_hit is not None:
                                         phase_name, node_msg = auto_hit
@@ -505,6 +506,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--poll-interval", type=float, default=1.0, help="OS sleep interval inside watcher process.")
     parser.add_argument("--step-warn", type=int, default=45, help="Emit bloat_warning when step_count hits threshold.")
     parser.add_argument("--log-warn-mb", type=float, default=1.5, help="Emit log_bloat_warning when officer JSONL exceeds size in MB (default: 1.5).")
+    parser.add_argument("--emit-auto-nodes", action="store_true", help="Also wake host on fine-grained coding/verifying auto_node transitions (off by default to reduce host wakeups).")
     args = parser.parse_args(argv)
 
     result = watch_run_dir(
@@ -514,6 +516,7 @@ def main(argv: List[str] | None = None) -> int:
         poll_interval=args.poll_interval,
         step_warn_threshold=args.step_warn,
         log_warn_bytes=int(max(0.0, args.log_warn_mb) * 1024 * 1024),
+        emit_auto_nodes=args.emit_auto_nodes,
     )
     os.write(sys.stdout.fileno(), (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
     return 0

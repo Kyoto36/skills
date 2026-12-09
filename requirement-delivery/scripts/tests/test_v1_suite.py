@@ -591,7 +591,8 @@ class WatcherAndInstallTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (tmp_dir / "w1.jsonl").write_text(
-                json.dumps({"event": "step_update", "step_update": {"text_delta": "[MILESTONE] Stage 1.5: Tokens 锁定\n"}}) + "\n",
+                json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": "/repo/a.py"}}]}}) + "\n"
+                + json.dumps({"event": "step_update", "step_update": {"text_delta": "[MILESTONE] Stage 1.5: Tokens 锁定\n"}}) + "\n",
                 encoding="utf-8",
             )
             res = watch_milestone.watch_run_dir(
@@ -606,6 +607,8 @@ class WatcherAndInstallTests(unittest.TestCase):
             self.assertIn("milestone", ttypes)
             self.assertIn("loop_warning", ttypes)
             self.assertIn("bloat_warning", ttypes)
+            # Fine-grained auto_node transitions stay suppressed by default
+            self.assertNotIn("auto_node", ttypes)
 
     def test_install_upgrade_keep_existing_and_presets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
