@@ -765,10 +765,35 @@ def main(argv: List[str] | None = None) -> int:
         return _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag)
 
 
+def _wait_for_prompt_file(prompt_file: Path, timeout_seconds: float = 3.0, poll_interval: float = 0.05) -> bool:
+    """Wait briefly for a concurrently written prompt file to land before failing with rc=2."""
+    if prompt_file.is_file():
+        try:
+            if prompt_file.stat().st_size > 0:
+                return True
+        except OSError:
+            pass
+    deadline = time.monotonic() + max(0.0, timeout_seconds)
+    empty_seen_at: Optional[float] = None
+    while time.monotonic() < deadline:
+        if prompt_file.is_file():
+            try:
+                if prompt_file.stat().st_size > 0:
+                    return True
+            except OSError:
+                pass
+            if empty_seen_at is None:
+                empty_seen_at = time.monotonic()
+            elif (time.monotonic() - empty_seen_at) >= 0.25:
+                return True
+        time.sleep(poll_interval)
+    return prompt_file.is_file()
+
+
 def _checked_dispatch(args, config_path, workspace, run_dir, prompt_file, tag):
     args.dispatch_id = uuid4().hex
     try:
-        if not workspace.is_dir() or not prompt_file.is_file():
+        if not workspace.is_dir() or not _wait_for_prompt_file(prompt_file):
             raise ValueError(f"Missing workspace or prompt: {workspace}, {prompt_file}")
         role_cfg = _load_role_config(config_path, args.role)
         return _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag)
@@ -1105,12 +1130,38 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     final_state = "failed" if rc else "finished"
     _write_status_atomic(status_path, {**base_status, **result, "state": final_state, "step_count": step_count,
                                        "last_action": last_action, "last_milestone": last_milestone})
-    _emit({
-        **result, "event": "finished", "state": final_state,
-        "last_milestone": last_milestone, "last_message_preview": last_message[:400] if last_message else None,
-        "step_count": step_count, "last_action": last_action, "new_dirty_files": new_ws_dirty,
-        "shard_workspace": str(effective_workspace) if shard_branch else None, "log_path": str(log_path),
-    })
+    preview_one_line = None
+    if last_message:
+        collapsed = re.sub(r"\s+", " ", last_message).strip()
+        preview_one_line = collapsed[:200]
+    emit_payload: Dict[str, Any] = {
+        **result,
+        "last_milestone": last_milestone,
+        "last_message_preview": preview_one_line,
+        "last_action": last_action,
+        "new_dirty_files": new_ws_dirty,
+        "shard_workspace": str(effective_workspace) if shard_branch else None,
+        "log_path": str(log_path),
+    }
+    # Place concise terminal diagnostics at the tail so UI tail-truncation stays readable.
+    tail_keys = (
+        ("event", "finished"),
+        ("tag", tag),
+        ("role", args.role),
+        ("state", final_state),
+        ("exit_code", rc),
+        ("audit_status", result["audit_status"]),
+        ("result_subtype", result["result_subtype"]),
+        ("stopped_by_step_cap", stopped_by_step_cap),
+        ("elapsed_seconds", elapsed),
+        ("step_count", step_count),
+        ("max_steps", max_steps),
+        ("violations", violations),
+    )
+    for tk, tv in tail_keys:
+        emit_payload.pop(tk, None)
+        emit_payload[tk] = tv
+    _emit(emit_payload)
     return rc
 
 

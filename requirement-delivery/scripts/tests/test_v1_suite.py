@@ -1043,6 +1043,62 @@ class WatcherAndInstallTests(unittest.TestCase):
         self.assertEqual(routing["complex_plan"]["model"], "claude-opus-5-5")
         self.assertEqual(routing["complex_plan"]["effort"], "high")
 
+    def test_dispatch_waits_for_concurrent_prompt_file_and_tail_orders_summary(self) -> None:
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            delayed = root / "delayed_prompt.txt"
+            missing = root / "never_created.txt"
+
+            def _writer() -> None:
+                time.sleep(0.2)
+                delayed.write_text("concurrent prompt ready", encoding="utf-8")
+
+            th = threading.Thread(target=_writer, daemon=True)
+            th.start()
+            self.assertTrue(dispatch_officer._wait_for_prompt_file(delayed, timeout_seconds=2.0))
+            th.join(timeout=2.0)
+            self.assertFalse(dispatch_officer._wait_for_prompt_file(missing, timeout_seconds=0.15))
+
+            # Verify finished stdout JSON puts concise diagnostics at the tail and collapses newlines in preview
+            ws = root / "non-git-dir"
+            ws.mkdir()
+            run_dir = root / "run"
+            run_dir.mkdir()
+            cfg = root / "roles.json"
+            cfg.write_text(json.dumps({
+                "schema_version": "1.0.0",
+                "roles": {
+                    "design_officer": {
+                        "binding_type": "cli_tool",
+                        "provider": "custom",
+                        "capabilities": ["ui_prototype"],
+                        "readonly": False,
+                        "invocation_template": ["python3", "-c", "print('line1\\nline2\\nline3')"],
+                        "default_routing": {"standard": {"model": "mock-m", "effort": "medium"}},
+                    }
+                },
+            }), encoding="utf-8")
+            res = subprocess.run(
+                [
+                    sys.executable, str(SCRIPTS_DIR / "dispatch_officer.py"),
+                    "--config", str(cfg), "--role", "design_officer", "--tag", "tail-order",
+                    "--scope", "ui", "--tier", "standard",
+                    "--workspace", str(ws), "--run-dir", str(run_dir),
+                    "--prompt-file", str(delayed),
+                ],
+                text=True, capture_output=True, timeout=15, check=True,
+            )
+            last_line = res.stdout.strip().splitlines()[-1]
+            parsed = json.loads(last_line)
+            self.assertEqual(parsed["last_message_preview"], "line1 line2 line3")
+            # Tail 260 chars must include tag, state, exit_code, audit_status, violations
+            tail = last_line[-260:]
+            for token in ('"tag": "tail-order"', '"state": "finished"', '"exit_code": 0', '"audit_status":', '"violations": []'):
+                self.assertIn(token, tail)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
