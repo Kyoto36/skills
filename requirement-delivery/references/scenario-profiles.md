@@ -1,6 +1,6 @@
-# Scenario Routing Profiles (`v1.1.1`), `paused` & Phased Delivery
+# Scenario Routing Profiles (`v1.2.0`), `paused` & Phased Delivery
 
-Stage 0 先判定 `scenario_type` 与 `difficulty`，**处理组织严格与问题等级挂钩**，并在 Gate 1 第一行显式亮牌定性；运行期可叠加 `paused` 与分 `phases` 交付。
+Stage 0 先判定 `scenario_type` 与 `difficulty`，**处理组织严格与问题等级挂钩**，并在 Gate 1 顶部显式输出 `【定性】` + `【我的理解】` 人话复述对齐卡片（**免重文档绝不免理解对齐**）；运行期可叠加 `paused` 与分 `phases` 交付。
 
 ## 0. 按问题等级挂钩激活组织（防小需求拉重组织）
 
@@ -16,10 +16,10 @@ Stage 0 先判定 `scenario_type` 与 `difficulty`，**处理组织严格与问�
 | `scenario_type` | 适用任务 | 激活官署（核心 5+1 司裁剪） | 特殊产物与差异化链路 |
 | :--- | :--- | :--- | :--- |
 | **`feature`** *(默认)* | 完整新功能、含新页面或大交互改版 | 枢密 + 筹谋 + **绘卷** *(无 Figma 时)* + 工造 + **御史** + 督察 | 绘卷出原型/Tokens -> Gate 1.5 -> 筹谋反推人话文档 -> Gate 1 -> Task DAG -> 御史审校 -> 真机 QA -> 业务+视觉双验 |
-| **`feature_lite`** *(原 `simple`)* | 局部微调、小型单端需求 | 枢密 + 筹谋 + 工造 + 督察（自动跳过绘卷与御史） | 启用快车道：免 Stage 1 外部咨询、免独立 `02` 设计、合并 Stage 3B+5 |
+| **`feature_lite`** *(原 `simple`)* | 局部微调、小型单端需求 | 枢密 + 筹谋 + 工造 + 督察（自动跳过绘卷与御史） | 启用快车道：免 Stage 1 外部咨询、免独立 `02` 设计、合并 Stage 3B+5；**Gate 1 必做 4 要素人话复述对齐** |
 | **`ui_design_only`** *(新增)* | 仅出设计稿、交互原型与视觉规范 | 枢密 + 筹谋 + **绘卷** | 绘卷产出 `design-baseline.json`、`design-preview/`、`02b-design-tokens.json` -> Gate 1.5 用户定稿即登记最终设计产物与确认，置 `completed`。Gate 1、2、3、4 记为 `not_applicable` |
-| **`bugfix`** | 缺陷定位与热修回归 | 枢密 + 工造 + 督察（高风险改动加 **御史**） | 跳过 `doc_output_skill` / Demo / 绘卷；Stage 1 本地 `rg` 复现；必跑复现回归用例 |
-| **`tech_refactor`** | 纯技术重构、性能优化、升级 | 枢密 + 工造 + **御史** + 督察 | 跳过 `doc_output_skill` / Demo；强制量化前后指标、回滚策略与零行为回归清单 |
+| **`bugfix`** | 缺陷定位与热修回归 | 枢密 + 工造 + 督察（高风险改动加 **御史**） | 跳过 `doc_output_skill` / Demo / 绘卷；Stage 1 本地 `rg` 复现并输出 **4 要素人话复述**过 Gate 1；必跑复现回归用例 |
+| **`tech_refactor`** | 纯技术重构、性能优化、升级 | 枢密 + 工造 + **御史** + 督察 | 跳过 `doc_output_skill` / Demo；Stage 1 输出 **4 要素人话复述** + 量化前后指标、回滚策略与零行为回归清单 |
 | **`cross_platform_sync`** | 多端字段/错误码/文案对齐、双三端不一致 | 枢密 + 筹谋 + **绘卷** *(UI 变更)* + 多端工造 + **御史** + 督察 | 先冻结 `02d-interface-contract.md` 契约锁，再按仓并行派发与逐端验收 |
 | **`api_data_migration`** *(新增)* | 后端接口扩展、Schema/数据迁移 | 枢密 + 工造 + **御史** + 督察 | 强契约锁 + 迁移脚本幂等/回滚核查 + 御史重点审计边界与并发 |
 | **`security_perf_audit`** *(新增)* | 专项安全审计、性能压测与治理 | 枢密 + **御史**(主责) + 工造 + 督察 | 御史硬只读产出审计清单 -> 确认后工造修复 -> 督察压测/回归对比 |
