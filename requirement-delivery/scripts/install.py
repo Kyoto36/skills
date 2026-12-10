@@ -147,9 +147,9 @@ def _recommend_routing_from_probe(
     else:
         routing = {
             "simple": _node(bal_m, "medium"),
-            "standard": _node(bal_m, "high"),
+            "standard": _node(bal_m, "medium"),
             "complex_plan": _node(flag_m, "high"),
-            "complex_impl": _node(bal_m, "high"),
+            "complex_impl": _node(bal_m, "medium"),
             "rework_polish": _node(bal_m, "medium"),
         }
     return models, routing

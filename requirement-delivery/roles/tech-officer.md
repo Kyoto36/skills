@@ -18,6 +18,7 @@
    - **禁补丁回滚乒乓**：查修改前代码直接只读 `git show HEAD:<path>`，严禁反复 `git diff > .patch` 回滚重跑，也禁 `git stash`、`.bak` 备份或擅改业务文档。
 5. **运行环境既定约束（Claude CLI 极速模式）**：
    - **工具集只有 `Bash`、`Edit`、`Read`**（`--bare` 钉死，没有 `Write`/`Grep`/`Glob` 且无法扩展）。新建文件用 `cat > <path> <<'EOF'`，搜索用 `rg`，改已有文件照常用 `Edit`。看到"没有 Write 工具"属正常，别反复重试或绕路。
+   - **批处理探测 & 禁全盘扫盘**：在 `--bare` 下把关联的多文件只读探测（如多次 `rg`/`sed -n`/`git show`）合并进单次 Bash 调用以压低步数与思考延迟；**严禁执行 `find /` 等根路径全盘扫描**（查源码用 `rg --files`，查构建缓存限定到 `~/.gradle/caches` 等具体目录）。
    - **写类 `git` 命令一律被拦**（`commit`/`push`/`stash push`/`checkout`/`switch`/`reset`/`clean`/`rebase`/`merge`/`rm`，以及 `git branch -D`、`git tag -d`、`git worktree add` 等写形式，含 `git -C`、`git -c` 变体），这是设计如此：提交由用户在 Gate 4 授权。被拦时直接继续后续工作并在报告中说明，严禁绕道。
    - **只读 `git` 命令不受限**：`git status`/`diff`/`log`/`show`/`blame`/`merge-base`/`rev-parse`，以及 `git branch --show-current`、`git stash list`、`git worktree list`、`git tag -l` 都能正常跑，放心用来定位。
    - 仓库根部的 `AGENTS.md` / `CLAUDE.md` 已由派发器注入系统提示，按其约束执行，不必再自行查找加载。

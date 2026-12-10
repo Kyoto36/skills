@@ -226,6 +226,32 @@ def _detect_auto_phase_from_raw(raw_line: str, emitted_phases: List[str]) -> Opt
     return None
 
 
+def _is_actionable_retry_line(raw: str) -> bool:
+    """Ignore transient Claude api_retry attempt 1-2 jitter; wake host from attempt >= 3."""
+    if not RETRY_SIGNAL_RE.search(raw):
+        return False
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict) and obj.get("type") == "system" and obj.get("subtype") == "api_retry":
+                attempt = obj.get("attempt")
+                if isinstance(attempt, int) and attempt < 3:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
+def _effective_step_warn_threshold(explicit_threshold: Optional[int], officer_max_steps: Any) -> int:
+    """Scale bloat_warning to 75% of the officer's max_steps (min 45) unless explicitly set."""
+    if explicit_threshold is not None:
+        return explicit_threshold
+    if isinstance(officer_max_steps, int) and officer_max_steps > 0:
+        return max(45, int(officer_max_steps * 0.75))
+    return 45
+
+
 def watch_run_dir(
     run_dir: Path,
     timeout_seconds: int,
@@ -233,7 +259,7 @@ def watch_run_dir(
     poll_interval: float,
     coalesce_seconds: float = 1.8,
     startup_grace_seconds: float = 12.0,
-    step_warn_threshold: int = 45,
+    step_warn_threshold: Optional[int] = None,
     log_warn_bytes: int = int(1.5 * 1024 * 1024),
     emit_auto_nodes: bool = False,
 ) -> Dict[str, Any]:
@@ -391,7 +417,7 @@ def watch_run_dir(
                                             "scope": st.get("scope"),
                                             "detail": node_msg,
                                         })
-                                if RETRY_SIGNAL_RE.search(raw):
+                                if _is_actionable_retry_line(raw):
                                     last_rm = entry.get("last_retry_mono")
                                     if last_rm is None or (now_mono - float(last_rm)) >= 15.0:
                                         entry["last_retry_mono"] = now_mono
@@ -417,14 +443,15 @@ def watch_run_dir(
                         "scope": st.get("scope"),
                         "detail": f"Repeated identical command >=3 times: {st.get('last_action')}",
                     })
-                if (st.get("step_count") or 0) >= step_warn_threshold and not entry.get("step_warned"):
+                eff_step_warn = _effective_step_warn_threshold(step_warn_threshold, st.get("max_steps"))
+                if eff_step_warn > 0 and (st.get("step_count") or 0) >= eff_step_warn and not entry.get("step_warned"):
                     entry["step_warned"] = True
                     triggers.append({
                         "type": "bloat_warning",
                         "tag": tag,
                         "role": st.get("role"),
                         "scope": st.get("scope"),
-                        "detail": f"Step count reached {st.get('step_count')} (watch for context bloat / log flooding).",
+                        "detail": f"Step count reached {st.get('step_count')} (threshold {eff_step_warn}; watch for context bloat / log flooding).",
                     })
 
             if active_state and not is_running:
@@ -504,7 +531,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=300, help="Silence fallback timeout in seconds (default: 300).")
     parser.add_argument("--prefix", default="[MILESTONE]", help="Milestone marker prefix.")
     parser.add_argument("--poll-interval", type=float, default=1.0, help="OS sleep interval inside watcher process.")
-    parser.add_argument("--step-warn", type=int, default=45, help="Emit bloat_warning when step_count hits threshold.")
+    parser.add_argument("--step-warn", type=int, default=None, help="Emit bloat_warning when step_count hits threshold (default: auto max(45, 75%% of officer max_steps); 0 disables).")
     parser.add_argument("--log-warn-mb", type=float, default=1.5, help="Emit log_bloat_warning when officer JSONL exceeds size in MB (default: 1.5).")
     parser.add_argument("--emit-auto-nodes", action="store_true", help="Also wake host on fine-grained coding/verifying auto_node transitions (off by default to reduce host wakeups).")
     args = parser.parse_args(argv)

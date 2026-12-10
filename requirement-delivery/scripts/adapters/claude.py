@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -510,10 +511,15 @@ class ClaudeAdapter(BaseCLIAdapter):
                 tname = str(blk.get("name") or "Tool")
                 inp = blk.get("input") if isinstance(blk.get("input"), dict) else {}
                 if tname == "Bash":
-                    lines = str(inp.get("command") or "").strip().splitlines()
+                    raw_cmd = str(inp.get("command") or "").strip()
+                    lines = raw_cmd.splitlines()
                     snippet = lines[0].strip()[:100] if lines else ""
                     action = f"Bash: {snippet}" if snippet else "Bash"
-                    cmd_key = snippet[:80] if snippet else None
+                    if raw_cmd:
+                        norm_cmd = re.sub(r"\s+", " ", raw_cmd)
+                        cmd_key = "bash:" + hashlib.sha1(norm_cmd.encode("utf-8", errors="replace")).hexdigest()[:16]
+                    else:
+                        cmd_key = None
                 elif "file_path" in inp or "path" in inp:
                     fp = str(inp.get("file_path") or inp.get("path") or "")
                     short_fp = "/".join(Path(fp).parts[-2:]) if fp else ""

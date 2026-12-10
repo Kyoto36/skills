@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -142,6 +145,50 @@ def _read_codex_models_cache() -> List[Dict[str, Any]]:
     return results
 
 
+def _decode_jwt_exp(token: str) -> Optional[float]:
+    """Decode JWT `exp` claim locally without verifying signatures or logging token contents."""
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[1]:
+        return None
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        exp = payload.get("exp") if isinstance(payload, dict) else None
+        return float(exp) if isinstance(exp, (int, float)) else None
+    except Exception:
+        return None
+
+
+def _inspect_codex_auth_file(auth_path: Path, now_epoch: Optional[float] = None) -> Tuple[bool, Optional[str]]:
+    """Zero-token local expiry check on `~/.codex/auth.json` (never logs secrets)."""
+    if not auth_path.is_file():
+        return False, "missing ~/.codex/auth.json"
+    try:
+        data = json.loads(auth_path.read_text(encoding="utf-8"))
+    except Exception:
+        return True, None
+    if not isinstance(data, dict):
+        return True, None
+    if str(data.get("OPENAI_API_KEY") or "").strip() or data.get("auth_mode") == "api_key":
+        return True, None
+    tokens = data.get("tokens")
+    if not isinstance(tokens, dict):
+        return True, None
+    access_token = tokens.get("access_token")
+    if not isinstance(access_token, str) or not access_token.strip():
+        return True, None
+    exp = _decode_jwt_exp(access_token.strip())
+    if exp is None:
+        return True, None
+    now = time.time() if now_epoch is None else now_epoch
+    remaining = exp - now
+    if remaining <= 0:
+        return False, "codex OAuth access_token expired; run `codex login`"
+    if remaining < 1800:
+        return True, "access_token_expiring_soon"
+    return True, None
+
+
 class CodexAdapter(BaseCLIAdapter):
     provider = "codex"
     # Codex counts the whole re-sent prefix each turn: across real runs the median
@@ -175,10 +222,27 @@ class CodexAdapter(BaseCLIAdapter):
                     all_efforts.append(e)
 
         ch = codex_home()
-        auth_ok = (ch / "auth.json").is_file() or bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        auth_file = ch / "auth.json"
+        has_env_key = bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        auth_warning: Optional[str] = None
+        if has_env_key:
+            auth_ok = True
+            auth_mode = "env:OPENAI_API_KEY"
+            auth_fail_reason = None
+        elif auth_file.is_file():
+            auth_ok, auth_note = _inspect_codex_auth_file(auth_file)
+            auth_mode = "auth.json"
+            auth_fail_reason = auth_note if not auth_ok else None
+            auth_warning = auth_note if auth_ok and auth_note else None
+        else:
+            auth_ok = False
+            auth_mode = "unconfigured"
+            auth_fail_reason = "missing ~/.codex/auth.json or OPENAI_API_KEY"
         reason = f"config_default={default_model or 'unset'}; effort={default_effort or 'unset'}"
         if profiles:
             reason += f"; profiles={','.join(profiles)}"
+        if auth_warning:
+            reason += f"; auth_warning={auth_warning}"
 
         return ProbeResult(
             provider=self.provider,
@@ -186,8 +250,8 @@ class CodexAdapter(BaseCLIAdapter):
             binary_path=bin_path,
             version=version,
             ready=auth_ok,
-            readiness_reason=reason if auth_ok else "missing ~/.codex/auth.json or OPENAI_API_KEY",
-            auth_mode="auth.json" if (ch / "auth.json").is_file() else ("env:OPENAI_API_KEY" if auth_ok else "unconfigured"),
+            readiness_reason=reason if auth_ok else (auth_fail_reason or "missing ~/.codex/auth.json or OPENAI_API_KEY"),
+            auth_mode=auth_mode,
             default_model=default_model or "default",
             available_models=visible_models,
             supported_efforts=all_efforts or ["low", "medium", "high", "xhigh"],
@@ -308,11 +372,15 @@ class CodexAdapter(BaseCLIAdapter):
                             milestones.append(t)
             elif itype in ("command_execution", "CommandExecution"):
                 raw_cmd = item.get("command")
-                cmd_str = " ".join(str(x) for x in raw_cmd) if isinstance(raw_cmd, list) else str(raw_cmd or "")
-                lines = cmd_str.strip().splitlines()
+                cmd_str = (" ".join(str(x) for x in raw_cmd) if isinstance(raw_cmd, list) else str(raw_cmd or "")).strip()
+                lines = cmd_str.splitlines()
                 snippet = lines[-1].strip()[:100] if lines else ""
                 action = f"Bash: {snippet}" if snippet else "Bash"
-                cmd_key = snippet[:80] if snippet else None
+                if cmd_str:
+                    norm_cmd = re.sub(r"\s+", " ", cmd_str)
+                    cmd_key = "bash:" + hashlib.sha1(norm_cmd.encode("utf-8", errors="replace")).hexdigest()[:16]
+                else:
+                    cmd_key = None
             elif itype in ("file_change", "FileChange"):
                 action = "Edit files"
         return milestones, action, cmd_key

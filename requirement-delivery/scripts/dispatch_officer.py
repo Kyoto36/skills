@@ -362,6 +362,32 @@ def run_status_report(run_dir: Path) -> int:
     return 0
 
 
+def _effective_hard_step_cap(preset: str, max_steps: int) -> int:
+    """Give Claude `--max-turns` headroom to exit cleanly before SIGTERM fallback kicks in."""
+    if max_steps <= 0:
+        return 0
+    if preset == "claude":
+        return max(max_steps + 20, int(max_steps * 1.25))
+    return max_steps
+
+
+def _is_actionable_retry_line(raw: str) -> bool:
+    """Ignore transient Claude api_retry attempt 1-2 jitter; escalate from attempt >= 3."""
+    if not RETRY_SIGNAL_RE.search(raw):
+        return False
+    stripped = raw.strip()
+    if stripped.startswith("{"):
+        try:
+            obj = json.loads(stripped)
+            if isinstance(obj, dict) and obj.get("type") == "system" and obj.get("subtype") == "api_retry":
+                attempt = obj.get("attempt")
+                if isinstance(attempt, int) and attempt < 3:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
 def _wait_with_adapter(
     proc: subprocess.Popen,
     log_path: Path,
@@ -390,6 +416,7 @@ def _wait_with_adapter(
     t_start_epoch = started_epoch or time.time()
     last_activity_epoch = t_start_epoch
     last_status_flush = 0.0
+    hard_step_cap = _effective_hard_step_cap(preset, max_steps)
 
     def _flush_status(state: str = "running", exit_code: Optional[int] = None) -> None:
         nonlocal last_status_flush
@@ -411,6 +438,7 @@ def _wait_with_adapter(
             "elapsed_seconds": round(max(0.0, now_ep - t_start_epoch), 1),
             "idle_seconds": round(max(0.0, now_ep - last_activity_epoch), 1),
             "step_count": step_count,
+            "max_steps": max_steps,
             "retry_count": retry_count,
             "repeat_cmd_streak": repeat_cmd_streak,
             "last_action": last_action,
@@ -462,7 +490,7 @@ def _wait_with_adapter(
                         if stream_events:
                             for ms in ms_list:
                                 _emit({"event": "milestone", "role": role, "tag": tag, "milestone": ms})
-                    if RETRY_SIGNAL_RE.search(raw):
+                    if _is_actionable_retry_line(raw):
                         retry_count += 1
                         dirty = True
                         now = time.monotonic()
@@ -486,7 +514,7 @@ def _wait_with_adapter(
             _flush_status("auditing", exit_code=rc)
             return rc, False, False, step_count, last_action
 
-        if max_steps > 0 and step_count >= max_steps:
+        if hard_step_cap > 0 and step_count >= hard_step_cap and result_seen_at is None:
             try:
                 os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
             except OSError:
@@ -1061,7 +1089,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         "step_count": step_count,
         "turn_index": prior_turns + 1,
         "heavy_cycles": heavy_cycles,
-        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= relay_threshold or stopped_by_step_cap,
+        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= relay_threshold,
         "cache_read_threshold": relay_threshold,
         "usage": usage_summary,
         # Blocked tool calls fail silently under `--permission-prompts none`; surfacing

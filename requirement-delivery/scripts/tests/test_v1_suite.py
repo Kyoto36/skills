@@ -848,6 +848,201 @@ class WatcherAndInstallTests(unittest.TestCase):
             ])
             self.assertEqual(rc, 0)
 
+    def test_bash_cmd_key_hashes_full_command_to_prevent_prefix_false_loops(self) -> None:
+        """Different commands sharing an 80+ char prefix must not trigger loop_warning."""
+        claude = ClaudeAdapter()
+        long_dir = "/Users/hello/Library/Application Support/orca/agy-sessions/201c2ff5ef293772c9f2684ce520ee1f/run"
+        c1 = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f'cd "{long_dir}" && ls -la'}}]}})
+        c2 = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f'cd "{long_dir}" && cat meta.json'}}]}})
+        c1_dup = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": f'cd "{long_dir}"   &&   ls -la'}}]}})
+        _, _, k1 = claude.extract_activity(c1)
+        _, _, k2 = claude.extract_activity(c2)
+        _, _, k1_dup = claude.extract_activity(c1_dup)
+        self.assertIsNotNone(k1)
+        self.assertNotEqual(k1, k2)
+        self.assertEqual(k1, k1_dup)
+
+        # Multi-line heredoc scripts sharing the exact same first line must also stay distinct
+        h1 = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": ".venv/bin/python - <<'EOF'\nprint(1)\nEOF"}}]}})
+        h2 = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": ".venv/bin/python - <<'EOF'\nprint(2)\nEOF"}}]}})
+        _, _, kh1 = claude.extract_activity(h1)
+        _, _, kh2 = claude.extract_activity(h2)
+        self.assertNotEqual(kh1, kh2)
+
+        # Same guarantee for Codex command_execution
+        codex = CodexAdapter()
+        x1 = json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "python3 - <<'EOF'\nprint(1)\nEOF"}})
+        x2 = json.dumps({"type": "item.completed", "item": {"type": "command_execution", "command": "python3 - <<'EOF'\nprint(2)\nEOF"}})
+        _, _, kx1 = codex.extract_activity(x1)
+        _, _, kx2 = codex.extract_activity(x2)
+        self.assertIsNotNone(kx1)
+        self.assertNotEqual(kx1, kx2)
+
+    def test_watcher_filters_transient_api_retry_and_scales_bloat_threshold(self) -> None:
+        # 1. Transient Claude api_retry attempt 1-2 ignored; attempt >= 3 escalates
+        r1 = json.dumps({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 9, "retry_delay_ms": 500})
+        r2 = json.dumps({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 9, "retry_delay_ms": 1000})
+        r3 = json.dumps({"type": "system", "subtype": "api_retry", "attempt": 3, "max_retries": 9, "retry_delay_ms": 2000})
+        self.assertFalse(watch_milestone._is_actionable_retry_line(r1))
+        self.assertFalse(watch_milestone._is_actionable_retry_line(r2))
+        self.assertTrue(watch_milestone._is_actionable_retry_line(r3))
+        self.assertTrue(watch_milestone._is_actionable_retry_line("HTTP 503 overloaded_error"))
+        self.assertFalse(dispatch_officer._is_actionable_retry_line(r1))
+        self.assertTrue(dispatch_officer._is_actionable_retry_line(r3))
+
+        # 2. Dynamic step_warn scales with officer max_steps (75%, min 45)
+        self.assertEqual(watch_milestone._effective_step_warn_threshold(None, 100), 75)
+        self.assertEqual(watch_milestone._effective_step_warn_threshold(None, 80), 60)
+        self.assertEqual(watch_milestone._effective_step_warn_threshold(None, 20), 45)
+        self.assertEqual(watch_milestone._effective_step_warn_threshold(None, None), 45)
+        self.assertEqual(watch_milestone._effective_step_warn_threshold(50, 100), 50)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            tmp_dir = run_dir / "_tmp"
+            tmp_dir.mkdir(parents=True)
+            (tmp_dir / "t1.jsonl").write_text(r1 + "\n" + r2 + "\n", encoding="utf-8")
+            (tmp_dir / "t1.status.json").write_text(json.dumps({
+                "tag": "t1", "dispatch_id": "d-scale", "role": "tech_officer",
+                "scope": "backend", "state": "running", "pid": os.getpid(),
+                "started_epoch": 1000.0, "step_count": 50, "max_steps": 100,
+                "last_action": "Edit: a.py",
+            }), encoding="utf-8")
+            # At step 50/100 with only attempt 1-2 retries, neither bloat_warning nor retry_warning should fire
+            res = watch_milestone.watch_run_dir(
+                run_dir=run_dir, timeout_seconds=1, prefix="[MILESTONE]",
+                poll_interval=0.1, coalesce_seconds=0.05, startup_grace_seconds=0.1,
+            )
+            self.assertEqual(res["event"], "stall_check")
+            self.assertEqual(res["triggers"], [])
+
+            # Advance to step 75 + attempt 3 retry -> both should fire
+            with (tmp_dir / "t1.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(r3 + "\n")
+            (tmp_dir / "t1.status.json").write_text(json.dumps({
+                "tag": "t1", "dispatch_id": "d-scale", "role": "tech_officer",
+                "scope": "backend", "state": "running", "pid": os.getpid(),
+                "started_epoch": 1000.0, "step_count": 75, "max_steps": 100,
+                "last_action": "Edit: b.py",
+            }), encoding="utf-8")
+            res2 = watch_milestone.watch_run_dir(
+                run_dir=run_dir, timeout_seconds=2, prefix="[MILESTONE]",
+                poll_interval=0.1, coalesce_seconds=0.05, startup_grace_seconds=0.1,
+            )
+            ttypes = {t["type"] for t in res2["triggers"]}
+            self.assertIn("bloat_warning", ttypes)
+            self.assertIn("retry_warning", ttypes)
+
+    def test_claude_buffered_hard_step_cap_and_resume_friendly_fresh_flag(self) -> None:
+        self.assertEqual(dispatch_officer._effective_hard_step_cap("claude", 80), 100)
+        self.assertEqual(dispatch_officer._effective_hard_step_cap("claude", 100), 125)
+        self.assertEqual(dispatch_officer._effective_hard_step_cap("codex", 80), 80)
+        self.assertEqual(dispatch_officer._effective_hard_step_cap("claude", 0), 0)
+
+        # Verify stopped_by_step_cap alone (with low cache) does not force recommend_fresh_session
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "app"
+            ws.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=ws, check=True)
+            (ws / "a.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            run_dir = root / "run"
+            (run_dir / "_tmp").mkdir(parents=True, exist_ok=True)
+            prompt_p = root / "p.txt"
+            prompt_p.write_text("work", encoding="utf-8")
+
+            class _StepAdapter(CustomAdapter):
+                provider = "custom"
+
+                def extract_activity(self, raw_line: str):
+                    if raw_line.strip().startswith("STEP"):
+                        return [], raw_line.strip(), None
+                    return [], None, None
+
+                def summarize_log(self, log_path: Path):
+                    return "sess-cap", None, "partial", {"cache_read_tokens": 500_000}
+
+            ns = mock.Mock(
+                role="tech_officer", tag="cap-test", scope="backend", task_id=None,
+                cycle_kind="heavy", tier="standard", reason_code=None, escalation_reason=None,
+                workspace=ws, run_dir=run_dir, prompt_file=prompt_p, resume=None,
+                allowed_paths=[], cache_read_threshold=None, max_steps=2, final_file=None,
+            )
+            dispatch_rec = {
+                "dispatch_id": "d-cap-test", "cwd": str(ws), "extra_writable_roots": [],
+                "cycle_kind": "heavy", "role": "tech_officer", "tag": "cap-test",
+                "scope": "backend", "task_id": None, "tier": "standard",
+                "reason_code": None, "escalation_reason": None, "preset": "custom",
+                "model_applied": "mock-m", "effort": "medium", "routing_source": "test",
+                "resume": None, "profile_applied": None, "sandbox": "custom",
+                "readonly": False, "repo_readonly": False, "ro_view_path": None,
+                "shard_branch": None,
+            }
+            meta = {"preset": "custom", "readonly": False, "repo_readonly": False, "model_applied": "mock-m"}
+            argv_cmd = [
+                sys.executable, "-u", "-c",
+                "import time\nfor i in range(6):\n print(f'STEP {i}', flush=True)\n time.sleep(0.3)\n",
+            ]
+            rc = dispatch_officer._execute(ns, dispatch_rec, meta, _StepAdapter(), argv_cmd, [], 1000.0)
+            self.assertEqual(rc, 125)
+            status = json.loads((run_dir / "_tmp" / "cap-test.status.json").read_text(encoding="utf-8"))
+            self.assertTrue(status["stopped_by_step_cap"])
+            self.assertEqual(status["max_steps"], 2)
+            self.assertFalse(status["recommend_fresh_session"])
+
+    def test_codex_auth_jwt_expiry_detection(self) -> None:
+        import base64
+        from adapters.codex import _inspect_codex_auth_file
+
+        def _fake_jwt(exp: int) -> str:
+            hdr = base64.urlsafe_b64encode(b'{"alg":"RS256"}').decode().rstrip("=")
+            body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+            return f"{hdr}.{body}.sig"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_p = Path(tmp) / "auth.json"
+            # Expired access_token -> not ready
+            auth_p.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": _fake_jwt(1000)}}), encoding="utf-8")
+            ok, msg = _inspect_codex_auth_file(auth_p, now_epoch=2000)
+            self.assertFalse(ok)
+            self.assertIn("expired", msg or "")
+
+            # Valid access_token even if id_token is expired -> ready
+            auth_p.write_text(json.dumps({
+                "auth_mode": "chatgpt",
+                "tokens": {"access_token": _fake_jwt(10000), "id_token": _fake_jwt(1000)},
+            }), encoding="utf-8")
+            ok, msg = _inspect_codex_auth_file(auth_p, now_epoch=2000)
+            self.assertTrue(ok)
+            self.assertIsNone(msg)
+
+            # Expiring soon (<30m) -> ready with warning
+            auth_p.write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": _fake_jwt(2600)}}), encoding="utf-8")
+            ok, msg = _inspect_codex_auth_file(auth_p, now_epoch=2000)
+            self.assertTrue(ok)
+            self.assertEqual(msg, "access_token_expiring_soon")
+
+    def test_install_tech_officer_routine_coding_uses_medium_effort(self) -> None:
+        probe_info = {
+            "default_model": "claude-sonnet-5-5",
+            "supported_efforts": ["low", "medium", "high"],
+            "available_models": [
+                {"id": "claude-opus-5-5", "tier": "flagship", "efforts": ["low", "medium", "high"]},
+                {"id": "claude-sonnet-5-5", "tier": "balanced", "efforts": ["low", "medium", "high"]},
+                {"id": "claude-haiku-5-5", "tier": "fast", "efforts": ["low", "medium", "high"]},
+            ],
+        }
+        _, routing = install._recommend_routing_from_probe("claude", probe_info, role_key="tech_officer", readonly=False)
+        self.assertEqual(routing["standard"]["effort"], "medium")
+        self.assertEqual(routing["complex_impl"]["effort"], "medium")
+        self.assertEqual(routing["complex_plan"]["model"], "claude-opus-5-5")
+        self.assertEqual(routing["complex_plan"]["effort"], "high")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
