@@ -318,6 +318,7 @@ def watch_run_dir(
 
     t0 = time.monotonic()
     deadline = t0 + max(5, timeout_seconds)
+    max_heartbeat_deadline = t0 + max(10, timeout_seconds * 2)
     triggers: List[Dict[str, Any]] = []
     first_trigger_at: Optional[float] = None
     saw_running_officer = False
@@ -326,8 +327,11 @@ def watch_run_dir(
         now_mono = time.monotonic()
         now_epoch = time.time()
         officers_snap: List[Dict[str, Any]] = []
+        completed_officers_count = 0
         running_count = 0
         running_pids: List[Tuple[str, int]] = []
+        running_idle_secs: List[float] = []
+        triggered_tags_this_cycle: set[str] = set()
 
         read_completions()
         for sp in sorted(tmp_dir.glob("*.status.json")):
@@ -470,18 +474,27 @@ def watch_run_dir(
             elapsed_s = round(max(0.0, now_epoch - float(started_ep)), 1) if started_ep else st.get("elapsed_seconds")
             last_act_ep = st.get("last_activity_epoch") or started_ep
             idle_s = round(max(0.0, now_epoch - float(last_act_ep)), 1) if (is_running and last_act_ep) else 0.0
-            officers_snap.append({
-                "tag": tag,
-                "role": st.get("role"),
-                "scope": st.get("scope"),
-                "state": st.get("state"),
-                "elapsed_seconds": elapsed_s if is_running else st.get("elapsed_seconds"),
-                "idle_seconds": idle_s,
-                "step_count": st.get("step_count", 0),
-                "last_action": st.get("last_action"),
-                "last_milestone": st.get("last_milestone"),
-                "exit_code": st.get("exit_code"),
-            })
+            if is_running:
+                running_idle_secs.append(idle_s)
+            else:
+                completed_officers_count += 1
+            for trig in triggers:
+                if trig.get("tag"):
+                    triggered_tags_this_cycle.add(str(trig["tag"]))
+            if is_running or tag in triggered_tags_this_cycle:
+                officers_snap.append({
+                    "tag": tag,
+                    "role": st.get("role"),
+                    "scope": st.get("scope"),
+                    "state": st.get("state"),
+                    "elapsed_seconds": elapsed_s if is_running else st.get("elapsed_seconds"),
+                    "idle_seconds": idle_s,
+                    "step_count": st.get("step_count", 0),
+                    "max_steps": st.get("max_steps"),
+                    "last_action": st.get("last_action"),
+                    "last_milestone": st.get("last_milestone"),
+                    "exit_code": st.get("exit_code"),
+                })
 
         if triggers and first_trigger_at is None:
             first_trigger_at = now_mono
@@ -491,6 +504,7 @@ def watch_run_dir(
             return {
                 "event": "progress_nodes",
                 "running_count": running_count,
+                "completed_officers_count": completed_officers_count,
                 "triggers": triggers,
                 "officers": officers_snap,
             }
@@ -500,11 +514,22 @@ def watch_run_dir(
             return {
                 "event": "all_finished" if not triggers else "progress_nodes",
                 "running_count": 0,
+                "completed_officers_count": completed_officers_count,
                 "triggers": triggers,
                 "officers": officers_snap,
             }
 
         if now_mono >= deadline:
+            # If every running officer is actively stepping (idle < 180s), avoid noisy false
+            # stall_check wakeups until either someone goes idle or the 2x heartbeat arrives.
+            if (
+                running_idle_secs
+                and max(running_idle_secs) < 180.0
+                and now_mono < max_heartbeat_deadline
+            ):
+                deadline = min(max_heartbeat_deadline, now_mono + max(5, timeout_seconds))
+                time.sleep(poll_interval)
+                continue
             active_builds: Dict[str, List[str]] = {}
             for rtag, rpid in running_pids:
                 hits = find_heavy_child_processes(rpid)
@@ -513,8 +538,9 @@ def watch_run_dir(
             _save_cursor()
             return {
                 "event": "busy_building" if active_builds else "stall_check",
-                "elapsed_seconds": timeout_seconds,
+                "elapsed_seconds": round(now_mono - t0, 1),
                 "running_count": running_count,
+                "completed_officers_count": completed_officers_count,
                 "active_build_children": active_builds or None,
                 "triggers": triggers,
                 "officers": officers_snap,

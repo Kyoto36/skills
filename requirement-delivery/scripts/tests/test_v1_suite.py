@@ -1099,6 +1099,112 @@ class WatcherAndInstallTests(unittest.TestCase):
             for token in ('"tag": "tail-order"', '"state": "finished"', '"exit_code": 0', '"audit_status":', '"violations": []'):
                 self.assertIn(token, tail)
 
+    def test_allowed_paths_glob_supports_trailing_slash_directories(self) -> None:
+        globs = ["lib/features/profile/", "./assets/main/", "docs/00-governance/module_doc_registry.json"]
+        self.assertTrue(dispatch_officer._matches_any_glob("lib/features/profile/presentation/home.dart", globs))
+        self.assertTrue(dispatch_officer._matches_any_glob("assets/main/logo.png", globs))
+        self.assertTrue(dispatch_officer._matches_any_glob("docs/00-governance/module_doc_registry.json", globs))
+        self.assertFalse(dispatch_officer._matches_any_glob("lib/features/profile_extra/foo.dart", globs))
+        self.assertFalse(dispatch_officer._matches_any_glob("pubspec.lock", globs))
+
+    def test_codex_device_qa_default_max_steps_and_turn_cap_relay(self) -> None:
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", None), 120)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "workspace-write", None), 80)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "bypassPermissions", None), 80)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", 60), 60)
+
+        # Verify Codex turn_index >= 3 sets recommend_fresh_session=True even below 20M cache
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "app"
+            ws.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=ws, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=ws, check=True)
+            (ws / "a.txt").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=ws, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=ws, check=True)
+
+            run_dir = root / "run"
+            (run_dir / "_tmp").mkdir(parents=True, exist_ok=True)
+            prompt_p = root / "p.txt"
+            prompt_p.write_text("verify", encoding="utf-8")
+            # Seed 2 prior finished turns on thread-codex-1
+            hist = run_dir / "dispatch-history.jsonl"
+            hist.write_text(
+                "\n".join([
+                    json.dumps({"event": "finished", "thread_id": "thread-codex-1", "exit_code": 0, "cycle_kind": "light"}),
+                    json.dumps({"event": "finished", "thread_id": "thread-codex-1", "exit_code": 0, "cycle_kind": "light"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+
+            class _FakeCodex(CodexAdapter):
+                def read_result(self, log_path: Path, final_path: Path | None, model: str | None = None):
+                    return "thread-codex-1", None, "[VERDICT] PASS", {"cache_read_tokens": 5_000_000}, "completed"
+
+            final_p = run_dir / "_tmp" / "c3.final.md"
+            ns = mock.Mock(
+                role="qa_officer", tag="qa-r3", scope="harmony", task_id=None,
+                cycle_kind="light", tier="complex_plan", reason_code=None, escalation_reason=None,
+                workspace=ws, run_dir=run_dir, prompt_file=prompt_p, resume="thread-codex-1",
+                allowed_paths=[], cache_read_threshold=None, max_steps=None, final_file=final_p,
+            )
+            dispatch_rec = {
+                "dispatch_id": "d-codex-3", "cwd": str(ws), "extra_writable_roots": [],
+                "cycle_kind": "light", "role": "qa_officer", "tag": "qa-r3",
+                "scope": "harmony", "task_id": None, "tier": "complex_plan",
+                "reason_code": None, "escalation_reason": None, "preset": "codex",
+                "model_applied": "gpt-6.2-sol", "effort": "high", "routing_source": "test",
+                "resume": "thread-codex-1", "profile_applied": "qa_cli", "sandbox": "danger-full-access",
+                "readonly": False, "repo_readonly": False, "ro_view_path": None, "shard_branch": None,
+            }
+            meta = {"preset": "codex", "sandbox": "danger-full-access", "readonly": False, "repo_readonly": False, "model_applied": "gpt-6.2-sol"}
+            rc = dispatch_officer._execute(ns, dispatch_rec, meta, _FakeCodex(), [sys.executable, "-c", "print('ok')"], [], 1000.0)
+            self.assertEqual(rc, 0)
+            st = json.loads((run_dir / "_tmp" / "qa-r3.status.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["max_steps"], 120)
+            self.assertEqual(st["turn_index"], 3)
+            self.assertTrue(st["recommend_fresh_session"])
+
+    def test_watcher_compacts_completed_officers_and_skips_false_stall_when_active(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            tmp_dir = run_dir / "_tmp"
+            tmp_dir.mkdir(parents=True)
+            # Pre-seed 3 already-reported historical finished officers in cursor + status files
+            cursor = {}
+            for idx in range(3):
+                did = f"old-done-{idx}"
+                (tmp_dir / f"old_{idx}.status.json").write_text(json.dumps({
+                    "tag": f"old_{idx}", "dispatch_id": did, "role": "tech_officer",
+                    "scope": "harmony", "state": "finished", "exit_code": 0,
+                }), encoding="utf-8")
+                cursor[f"terminal:{did}"] = {"finished_reported": True}
+            (tmp_dir / "watch-cursor.json").write_text(json.dumps(cursor), encoding="utf-8")
+
+            # One active officer with fresh activity (not idle!) + milestone
+            now_ep = time.time()
+            (tmp_dir / "active_1.status.json").write_text(json.dumps({
+                "tag": "active_1", "dispatch_id": "d-active-1", "role": "tech_officer",
+                "scope": "harmony", "state": "running", "pid": os.getpid(),
+                "started_epoch": now_ep - 20, "last_activity_epoch": now_ep,
+                "step_count": 10, "max_steps": 80, "last_action": "Edit: foo.dart",
+            }), encoding="utf-8")
+            (tmp_dir / "active_1.jsonl").write_text(
+                json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "[MILESTONE] Stage 4: coding"}]}}) + "\n",
+                encoding="utf-8",
+            )
+
+            res = watch_milestone.watch_run_dir(
+                run_dir=run_dir, timeout_seconds=5, prefix="[MILESTONE]",
+                poll_interval=0.1, coalesce_seconds=0.05, startup_grace_seconds=0.1,
+            )
+            self.assertEqual(res["completed_officers_count"], 3)
+            self.assertEqual([o["tag"] for o in res["officers"]], ["active_1"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

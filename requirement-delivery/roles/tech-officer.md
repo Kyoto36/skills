@@ -14,7 +14,7 @@
    - **脚本三桶分类铁律**：长期回归单测与经 Gate 1/4 批准的通用项目检查脚本可入业务仓；一次性联调 `mock_server.py`、临时探测脚本一律放 `<run_dir>/_tmp/` 并登记 `temp_paths`，**严禁落盘业务仓库**。
    - **日志强制落盘 + 尾行采样（禁上下文雪球）**：任何编译、单测、lint 长命令必须重定向到 `<run_dir>/_tmp/<cmd>.log`，只回显退出码与 `tail -n 40` / `rg -n "ERROR|FAIL"` 关键片段；严禁把几千行终端输出直接打印进对话窗口。
    - **改行为必搜旧断言**：修改默认行为/文案/枚举/动效时，必须用 `rg` 在 `test/` 同步搜索并核对旧断言，防遗留单测流到 Stage 4R/5 返工。
-   - **单文件 + 硬超时**：单测指定单文件 + `--plain-name`/`--tests`/`-only-testing:`，`flutter test` 必加 `--timeout 60s`；Android Gradle 默认 `--no-daemon`。
+   - **单文件 + 硬超时 + 禁误改锁文件**：单测指定单文件 + `--plain-name`/`--tests`/`-only-testing:`，`flutter test` 必加 **`--no-pub --timeout 60s`**（严禁无故触发 `pub get` 污染 `pubspec.lock` 撞白名单围栏）；Android Gradle 默认 `--no-daemon`。
    - **禁补丁回滚乒乓**：查修改前代码直接只读 `git show HEAD:<path>`，严禁反复 `git diff > .patch` 回滚重跑，也禁 `git stash`、`.bak` 备份或擅改业务文档。
 5. **运行环境既定约束（Claude CLI 极速模式）**：
    - **工具集只有 `Bash`、`Edit`、`Read`**（`--bare` 钉死，没有 `Write`/`Grep`/`Glob` 且无法扩展）。新建文件用 `cat > <path> <<'EOF'`，搜索用 `rg`，改已有文件照常用 `Edit`。看到"没有 Write 工具"属正常，别反复重试或绕路。

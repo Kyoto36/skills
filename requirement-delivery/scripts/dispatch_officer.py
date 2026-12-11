@@ -193,7 +193,20 @@ def _resolve_readonly_deps(run_dir: Path, workspace: Path) -> List[str]:
 
 
 def _matches_any_glob(rel_path: str, globs: List[str]) -> bool:
-    return any(fnmatch.fnmatch(rel_path, pat.strip()) for pat in globs if pat.strip())
+    norm_rel = rel_path.lstrip("./") if rel_path.startswith("./") else rel_path
+    for raw in globs:
+        pat = raw.strip()
+        if not pat:
+            continue
+        if pat.startswith("./"):
+            pat = pat[2:]
+        if pat.endswith("/"):
+            if norm_rel.startswith(pat):
+                return True
+            continue
+        if fnmatch.fnmatch(norm_rel, pat):
+            return True
+    return False
 
 
 def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Optional[Path], Optional[str]]:
@@ -360,6 +373,15 @@ def run_status_report(run_dir: Path) -> int:
         "officers": officers,
     })
     return 0
+
+
+def _resolve_default_max_steps(provider: str, sandbox: Optional[str], explicit_max_steps: Optional[int]) -> int:
+    """Default to 120 steps for Codex full-access device/build QA, 80 otherwise."""
+    if explicit_max_steps is not None:
+        return explicit_max_steps
+    if provider == "codex" and sandbox == "danger-full-access":
+        return 120
+    return 80
 
 
 def _effective_hard_step_cap(preset: str, max_steps: int) -> int:
@@ -655,6 +677,7 @@ def build_command_for_role(
     # `claude --restricted` confines the file tools to the working dirs plus --add-dir.
     view_dirs = list(getattr(args, "readonly_view_dirs", []) or []) if readonly else []
     add_dirs = list(dict.fromkeys([*(args.extra_add_dir or []), *view_dirs]))
+    eff_max_steps = _resolve_default_max_steps(provider, args.sandbox, args.max_steps)
     cmd, meta = adapter.build_command(
         prompt_text=prompt_text,
         workspace=str(args.workspace),
@@ -675,7 +698,7 @@ def build_command_for_role(
         max_budget_usd=args.max_budget_usd,
         extra_config={
             "output_last_message": args.final_file,
-            "max_turns": args.max_steps if (provider == "claude" and isinstance(args.max_steps, int) and args.max_steps > 0) else None,
+            "max_turns": eff_max_steps if (provider == "claude" and eff_max_steps > 0) else None,
         },
     )
     meta["routing_source"] = routing_source
@@ -710,7 +733,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--disallowed-tools", default=None, help="Extra disallowed tools appended to defaults.")
     parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold.")
     parser.add_argument("--max-budget-usd", type=float, default=None, help="Optional Claude --max-budget-usd cap.")
-    parser.add_argument("--max-steps", type=int, default=80, help="Hard per-dispatch tool-step cap to prevent runaway token burn (default: 80; 0 disables).")
+    parser.add_argument("--max-steps", type=int, default=None, help="Hard per-dispatch tool-step cap to prevent runaway token burn (default: 120 for codex danger-full-access QA, 80 otherwise; 0 disables).")
     parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence where supported.")
     parser.add_argument("--readonly", action="store_true", help="Enforce strict read-only mode (auto-enabled when role_cfg.readonly is true).")
     parser.add_argument("--repo-readonly", action="store_true", help="Keep <run_dir> writable while treating the code repo as read-only via an ephemeral detached worktree (eliminates Stage 3A/3B/4 lock contention).")
@@ -950,7 +973,7 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     stopped_by_step_cap = False
     step_count = 0
     last_action = None
-    max_steps = args.max_steps if args.max_steps is not None else 80
+    max_steps = _resolve_default_max_steps(provider, meta.get("sandbox"), args.max_steps)
     _append_history(history_path, "started", dispatch)
     base_status = {**dispatch, "dispatcher_pid": os.getpid(), "started_epoch": t0_epoch}
     _write_status_atomic(status_path, {**base_status, "state": "running"})
@@ -1114,7 +1137,11 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
         "step_count": step_count,
         "turn_index": prior_turns + 1,
         "heavy_cycles": heavy_cycles,
-        "recommend_fresh_session": heavy_cycles >= 3 or cache_read >= relay_threshold,
+        "recommend_fresh_session": (
+            heavy_cycles >= 3
+            or cache_read >= relay_threshold
+            or (provider == "codex" and (prior_turns + 1) >= 3)
+        ),
         "cache_read_threshold": relay_threshold,
         "usage": usage_summary,
         # Blocked tool calls fail silently under `--permission-prompts none`; surfacing
