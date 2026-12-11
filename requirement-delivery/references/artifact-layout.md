@@ -1,6 +1,6 @@
-# Artifact Directory Layout (`<artifact_dir>/requirement-delivery/` · `v1.1.1`)
+# Artifact Directory Layout (`<run_dir>` · `v1.2.0`)
 
-所有交付产物与状态元数据均存放在 Conversation Artifacts 目录下，不污染目标代码仓库。
+单会话默认将交付产物与状态元数据存放在 `<artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/`；跨会话编排模式（如 Orca Bot 换会话接力）使用与单次会话解耦的稳定根目录 **`~/.local/state/requirement-delivery/<YYYYMMDD>-<feature-slug>/`**，均不污染目标代码仓库，且严禁将 `<run_dir>` 建在受限 bot home 目录（`~/.orca/bots/<bot>/`）下，避免 `_tmp/ro-views/` 或 `_tmp/shards/` 临时 git worktree 触发 bot home 边界违规。
 
 ## 目录结构
 
@@ -37,6 +37,18 @@
   "scenario_type": "feature",
   "current_stage": "stage_1_analysis",
   "paused_from_stage": null,
+  "paused_reason": null,
+  "orchestration": {
+    "orca_item_number": null,
+    "active_chat_id": null,
+    "handed_off_from_chat_id": null
+  },
+  "stage_summary": {
+    "completed_items": [],
+    "confirmed_decisions": [],
+    "pending_confirmations": [],
+    "next_action_after_resume": ""
+  },
   "phases": [],
   "workspace": {
     "layout_type": "multi_repo",
@@ -109,3 +121,9 @@
 ```
 
 未提交时以 `{"repo":"android","state":"local_uncommitted"}` 登记。仍待验的条目保留 `PENDING`，在 `accepted_pending` 中写明用户确认的具体范围和确认依据。纯文档或设计交付的 `revisions` 可为空，证据引用实际保留的定稿文档、设计产物或已确认的原稿链接。清理后索引中的每个本地相对路径仍应可打开。
+
+### 跨会话接力字段说明（可选，向下兼容 `v1.0.0`）
+
+- `orchestration`：跨会话编排宿主使用。`orca_item_number` 关联主交付事项；`active_chat_id` 作为当前唯一写者会话租约；`handed_off_from_chat_id` 记录上一棒会话 ID。
+- `paused_reason` & `stage_summary`：在 Gate 暂停或换会话接力前写入精简已完成项、已确认决策、待确认项与下一步动作，确保新会话无需通读全部历史报告即可精准恢复。
+- `role_sessions` 中 `binding_type = "prompt_role"` 的 `session_ref` 仅在原宿主会话内有效；跨会话接力若需继续调用该角色，直接新开子代理并注入固定前缀 + `stage_summary`，不尝试跨会话 `send_message`。

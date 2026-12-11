@@ -28,7 +28,10 @@
 
 ## 3. 会话粘性、`paused`、`aborted` 与三层清理（SSOT）
 
-1. **状态锁定**：`meta.json.current_stage` 非 `completed`/`aborted`/`paused` 时严禁绕过工造司改码或跳过御史/督察验收（`paused` 解锁无关对话，恢复时还原 `paused_from_stage`）。
+1. **状态锁定与跨会话防双写**：
+   - `meta.json.current_stage` 非 `completed`/`aborted`/`paused` 时严禁绕过工造司改码或跳过御史/督察验收（`paused` 解锁无关对话，恢复时还原 `paused_from_stage`）。
+   - **跨会话接力**：当用户或宿主（如 Orca 事项）显式指明外部 `<run_dir>/meta.json` 恢复路径时，以 `meta.json` 作为唯一阶段真相源（外部事项静态描述仅作索引，不作为阶段依据），核对已完成步骤与活跃派发后再继续，严禁重复派发已完成任务。
+   - **单写者会话租约**：新会话正式接管时更新 `meta.json.orchestration.active_chat_id`（并在支持归属转移的宿主同步转移事项所属会话，如 `orca bot item reassign <n> --to bot:<name> --chat <new_chat_id>`）。若旧会话后续仍被延迟的审批回调（如 `ORCA:ITEMS`）唤醒，必须先核对 `meta.json.orchestration.active_chat_id`；发现已切给新会话时**严禁继续执行或写回产物**，仅将回调内容转交 `active_chat_id` 后静默结束。
 2. **三层清理（Gate 4 用户确认清理且已记录实际提交或本地未提交状态后，或 `aborted` 确认丢弃改动后执行）**：
    - **Layer 1（隔离工作区）**：先核对本次分片中已跟踪及未跟踪的成果均已整合，或已获明确丢弃授权。若仍有待整合成果，暂停全部清理并保留分片及其父目录。确认后仅移除本次创建的 worktree、临时分支和隔离根目录。
    - **Layer 2（外部临时路径）**：清理 `meta.json.temp_paths` 登记的 `<run_dir>` 外部路径；

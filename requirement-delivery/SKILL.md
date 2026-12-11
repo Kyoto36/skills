@@ -21,7 +21,7 @@ Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for
 
 ## 0. Iron Laws
 
-1. **Sticky Lock**: Before any follow-up turn, check `<artifact_dir>/requirement-delivery/*/meta.json`. While `current_stage` is active (not `completed`/`aborted`/`paused`), route via [workflow-state-machine.md](./references/workflow-state-machine.md) — never let orchestrator/筹谋司 edit code or skip 御史司/督察司.
+1. **Sticky Lock**: Before any follow-up turn, check `<artifact_dir>/requirement-delivery/*/meta.json` (or an explicitly supplied external `<run_dir>/meta.json`, e.g., resolved from an Orca Item on cross-session resume). While `current_stage` is active (not `completed`/`aborted`/`paused`), route via [workflow-state-machine.md](./references/workflow-state-machine.md) — never let orchestrator/筹谋司 edit code, skip 御史司/督察司, or re-dispatch already-completed steps.
 2. **Dual-Runtime Discipline & Minimal Context**:
    - **Never run raw `claude -p`, `codex exec`, or `agy -p` directly**; for `cli_tool` roles, ALWAYS invoke `python3 <skill_dir>/scripts/dispatch_officer.py` (default `--max-steps 80` runaway guard; never pass micro-budgets like `12`/`15`/`20` — keep rework/resume `>= 40` to avoid cascading `error_max_turns` failures) paired with 1 instance of `watch_milestone.py --run-dir "<run_dir>"` per [cli-runtime.md](./references/cli-runtime.md). On every watcher wakeup, report **elapsed time, step count, `last_action`, and event type** (never vague "still running" filler). Never poll with `schedule`.
    - For `custom_agent`/`prompt_role`, use whatever subagent mechanism THIS host actually provides per [session-runtime.md](./references/session-runtime.md) (never invent API names; in Claude Code that is the `Agent` tool plus `SendMessage`). Strip write tools from readonly roles at the host layer, watch the host transcript's last-step `cache_read_input_tokens >= 160K`, and run the post-turn audit with `workspace_audit.py` across `readonly_deps` (plain `git status` cannot see a commit).
@@ -33,7 +33,7 @@ Coordinate multi-role delivery across the **Core 5+1 Officers** (auto-folded for
 ## 1. Config & Artifacts
 
 - **Config**: Read [roles.json](./config/roles.json) (install/upgrade via `install.sh` with zero-token `probe_env.py`; schema: [roles.example.json](./config/roles.example.json)).
-- **Artifacts**: `<artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/` ([artifact-layout.md](./references/artifact-layout.md)).
+- **Artifacts**: Single-session runs default to `<artifact_dir>/requirement-delivery/<YYYYMMDD>-<feature-slug>/`. Cross-session orchestrated runs (e.g., Orca bots) should use a session-independent stable root such as `~/.local/state/requirement-delivery/<YYYYMMDD>-<feature-slug>/` — **never place `run_dir` inside a bot's home directory** (`~/.orca/bots/<bot>/`), because `--repo-readonly` and `--isolate-shard` create ephemeral git worktrees under `<run_dir>/_tmp/` ([artifact-layout.md](./references/artifact-layout.md)).
 
 ## 2. Lazy Stage Router (Load ONLY What the Active Stage Needs)
 
