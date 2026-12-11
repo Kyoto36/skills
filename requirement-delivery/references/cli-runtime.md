@@ -26,6 +26,12 @@ python3 <skill_dir>/scripts/watch_milestone.py --run-dir "<run_dir>" [--log-warn
 
 # 3. Stage 4 结束、进 Stage 4R 前必跑 0-Token 确定性预检门禁（拦截 TODO/魔法延时/长注释/未授权工具脚本）
 python3 <skill_dir>/scripts/preflight_gate.py --repo "<ws>" [--run-checks] [--max-files-warn 5]
+
+# 4. 跨仓联动并发任务自动构建/核查/安全清理「组合 Worktree 工作区」（无需用户手动指定 worktree）
+python3 <skill_dir>/scripts/combo_workspace.py create \
+  --run-dir "<run_dir>" --name "<combo_name>" --source-root "<parent_dir>" --writable-repos "repoA,repoB"
+python3 <skill_dir>/scripts/combo_workspace.py status --run-dir "<run_dir>" --name "<combo_name>"
+python3 <skill_dir>/scripts/combo_workspace.py cleanup --run-dir "<run_dir>" --name "<combo_name>"
 ```
 
 - **双防线收尾审计与读写锁零互斥（`--repo-readonly`）**：
@@ -33,7 +39,11 @@ python3 <skill_dir>/scripts/preflight_gate.py --repo "<ws>" [--run-checks] [--ma
   - 仅真正改代码的 Stage 4 持有主仓 `LOCK_EX`；需要审查未提交 diff 的 Stage 4R（御史司 `--readonly`）在主仓持 `LOCK_SH`。
   - `dispatch_officer.py` 退出时自动核查**主仓 + 全部 `readonly_deps`** 的文件内容、Git 索引，**以及 `HEAD` / 当前分支 / `refs/stash`**；若 `readonly_deps` 被改、`readonly`/`repo_readonly` 角色改了业务仓、官署偷跑提交或切分支（`git_state_mutated`）、或超出 `--allowed-paths` 白名单，将原因记入 `violations` 并以非零派发退出码拦截。**提交留在 Gate 4 由用户授权，官署一律不提交。**
 - **静默拦截可见化**：`--permission-prompts none` 下被拒的工具调用不会报错，派发结果的 `permission_denials` 会列出被拦的工具与命令；看到非预期条目（如御史司想跑 `git diff` 被拦）说明参数配错，别把它当成干净通过。
-- **同仓并发分片隔离**：默认在原仓串行写入。仅用户明确要求 worktree 时可加 `--isolate-shard`，在 `<run_dir>/_tmp/shards/<tag>` 建独立 `git worktree`，防 Gradle/Xcode/锁文件踩踏；经御史司微门禁后再合并。
+- **自动 Worktree 分片与组合工作区隔离（枢密司自主决策，无需用户手动指定）**：
+  - 优先自动分配空闲且干净的预热工作区；当独立并行任务超过空闲热工作区数，或同仓内拆出互不冲突的多模块需并行写码时，枢密司自动建隔离 Worktree（强耦合改同一批核心文件的任务自动串行）：
+    - **单仓独立模块**：直接加 `--isolate-shard`，在 `<run_dir>/_tmp/shards/<tag>` 建独立 `git worktree`，防 Gradle/Xcode/锁文件踩踏；
+    - **跨仓相对路径联动模块**：先跑 `combo_workspace.py create` 在 `<run_dir>/_tmp/combo-workspaces/<name>/` 建组合 Worktree（将涉及改动的子仓分别 `git worktree add` 到同一父目录，未改动兄弟仓自动挂软链保住 `../` 相对路径），再对其中各子仓派发 `dispatch_officer.py`；
+  - 所有分片经御史司微门禁后再整合回目标分支，收尾经 `combo_workspace.py cleanup` 核对无未整合成果后安全回收。
 - **Prompt 体积、落盘防竞态与路径围栏实测铁律**：
   - 并发派发多路 `dispatch_officer.py` 前，先完成 `<run_dir>/_tmp/*.txt` prompt 落盘再启动派发命令；脚本层亦内置最多 3s 文件落盘短等待，防止同轮并发写文件触发 `rc=2 Missing workspace or prompt`。
   - 保留固定前缀（角色卡 + `01-delivery-brief.md`）以命中 Prefix Cache，但 **Stage 4 Prompt 严禁全文拷贝大篇幅 `02d-interface-contract.md` / `02-tech-design.md`**（避免 50KB+ 膨胀）；改为写清本端任务切片与 `<run_dir>/02d-interface-contract.md`、`<run_dir>/02-tech-design.md` 文件路径指针，由官署按需读取相关章节。

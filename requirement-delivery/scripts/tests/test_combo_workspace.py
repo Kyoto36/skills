@@ -1,0 +1,180 @@
+"""Unit tests for composite multi-repo Git worktree workspace management."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import combo_workspace
+
+
+class ComboWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.source_root = self.root / "workspace"
+        self.run_dir = self.root / "run"
+        self.source_root.mkdir()
+        self.run_dir.mkdir()
+
+        self.android = self._init_repo("xtplushpaper")
+        self.flutter = self._init_repo("flutter_module")
+        self.ios = self._init_repo("xthelper_ios")
+        (self.source_root / ".hidden").mkdir()
+
+    def _git(self, repo: Path, *args: str) -> str:
+        res = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return res.stdout.strip()
+
+    def _init_repo(self, name: str) -> Path:
+        repo = self.source_root / name
+        repo.mkdir()
+        self._git(repo, "init", "-q")
+        (repo / "README.md").write_text(f"# {name}\n", encoding="utf-8")
+        self._git(repo, "add", "README.md")
+        self._git(
+            repo,
+            "-c", "user.name=tester",
+            "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "initial",
+        )
+        return repo
+
+    def test_create_idempotent_and_preserves_relative_siblings(self):
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="mod-reader",
+            source_root=self.source_root,
+            writable_repos=["xtplushpaper,flutter_module"],
+        )
+        combo_dir = Path(created["combo_dir"])
+        self.assertTrue((combo_dir / "xtplushpaper" / ".git").is_file())
+        self.assertTrue((combo_dir / "flutter_module" / ".git").is_file())
+        # Sibling xthelper_ios is symlinked so ../xthelper_ios relative paths work; hidden dirs skipped.
+        self.assertTrue((combo_dir / "xthelper_ios").is_symlink())
+        self.assertEqual((combo_dir / "xthelper_ios").resolve(), self.ios)
+        self.assertFalse((combo_dir / ".hidden").exists())
+        # Relative path from xtplushpaper to sibling flutter_module points to the isolated combo worktree!
+        self.assertEqual(
+            (combo_dir / "xtplushpaper" / ".." / "flutter_module").resolve(),
+            (combo_dir / "flutter_module").resolve(),
+        )
+
+        # In-progress work survives an idempotent re-create.
+        wip = combo_dir / "xtplushpaper" / "wip.txt"
+        wip.write_text("in-progress", encoding="utf-8")
+        reused = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="mod-reader",
+            source_root=self.source_root,
+            writable_repos=["xtplushpaper", "flutter_module"],
+        )
+        self.assertTrue(all(e["reused"] for e in reused["writable_repos"]))
+        self.assertEqual(wip.read_text(encoding="utf-8"), "in-progress")
+
+    def test_create_rolls_back_on_validation_or_git_failure(self):
+        not_git = self.source_root / "plain_dir"
+        not_git.mkdir()
+        with self.assertRaises(ValueError):
+            combo_workspace.create_combo_workspace(
+                run_dir=self.run_dir,
+                name="bad-combo",
+                source_root=self.source_root,
+                writable_repos=["xtplushpaper", "plain_dir"],
+            )
+        # xtplushpaper must NOT have leaked a stray worktree or rd-combo branch.
+        wt_list = self._git(self.android, "worktree", "list", "--porcelain")
+        self.assertNotIn("bad-combo", wt_list)
+        branches = self._git(self.android, "branch", "--list", "rd-combo-*")
+        self.assertEqual(branches, "")
+
+    def test_cleanup_blocks_unintegrated_work_and_cleans_after_merge_without_touching_siblings(self):
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="mod-sync",
+            source_root=self.source_root,
+            writable_repos=["xtplushpaper"],
+        )
+        combo_dir = Path(created["combo_dir"])
+        wt_android = combo_dir / "xtplushpaper"
+        branch = created["writable_repos"][0]["branch"]
+
+        # 1) Dirty file blocks non-force cleanup.
+        (wt_android / "feature.txt").write_text("v1", encoding="utf-8")
+        rc, blocked = combo_workspace.cleanup_combo_workspace(self.run_dir, "mod-sync")
+        self.assertEqual(rc, 2)
+        self.assertEqual(blocked["event"], "combo_cleanup_blocked")
+        self.assertTrue(wt_android.exists())
+
+        # 2) Unmerged commit still blocks non-force cleanup.
+        self._git(wt_android, "add", "feature.txt")
+        self._git(
+            wt_android,
+            "-c", "user.name=tester",
+            "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "feat: add feature",
+        )
+        rc, blocked2 = combo_workspace.cleanup_combo_workspace(self.run_dir, "mod-sync")
+        self.assertEqual(rc, 2)
+        self.assertTrue(blocked2["blocking_repos"][0]["unmerged_into_source_head"])
+
+        # 3) After fast-forward integrating into source repo HEAD, cleanup succeeds safely.
+        self._git(self.android, "merge", "--ff-only", branch)
+        rc, cleaned = combo_workspace.cleanup_combo_workspace(self.run_dir, "mod-sync")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cleaned["event"], "combo_cleaned")
+        self.assertFalse(combo_dir.exists())
+        # Sibling targets must remain completely intact!
+        self.assertTrue((self.flutter / "README.md").is_file())
+        self.assertTrue((self.ios / "README.md").is_file())
+        self.assertEqual(self._git(self.android, "branch", "--list", branch), "")
+
+    def test_cli_json_roundtrip(self):
+        out = subprocess.check_output(
+            [
+                sys.executable, "-B", combo_workspace.__file__, "create",
+                "--run-dir", str(self.run_dir),
+                "--name", "cli-test",
+                "--source-root", str(self.source_root),
+                "--writable-repos", "xtplushpaper,flutter_module",
+            ],
+            text=True,
+        )
+        payload = json.loads(out)
+        self.assertEqual(payload["event"], "combo_created")
+
+        st_out = subprocess.check_output(
+            [
+                sys.executable, "-B", combo_workspace.__file__, "status",
+                "--run-dir", str(self.run_dir),
+                "--name", "cli-test",
+            ],
+            text=True,
+        )
+        st = json.loads(st_out)
+        self.assertFalse(st["has_unintegrated_work"])
+
+        cl_out = subprocess.check_output(
+            [
+                sys.executable, "-B", combo_workspace.__file__, "cleanup",
+                "--run-dir", str(self.run_dir),
+                "--name", "cli-test",
+            ],
+            text=True,
+        )
+        self.assertEqual(json.loads(cl_out)["event"], "combo_cleaned")
+
+
+if __name__ == "__main__":
+    unittest.main()
