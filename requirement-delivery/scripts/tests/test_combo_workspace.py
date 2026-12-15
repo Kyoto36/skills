@@ -175,6 +175,44 @@ class ComboWorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(json.loads(cl_out)["event"], "combo_cleaned")
 
+    def test_passthrough_gitignored_configs_and_clean_removal(self):
+        # Add .gitignore to xtplushpaper so local.properties & config/secret.env are gitignored.
+        (self.android / ".gitignore").write_text("local.properties\nconfig/secret.env\n", encoding="utf-8")
+        self._git(self.android, "add", ".gitignore")
+        self._git(
+            self.android,
+            "-c", "user.name=tester", "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "add gitignore",
+        )
+        (self.android / "local.properties").write_text("sdk.dir=/fake/sdk\n", encoding="utf-8")
+        (self.android / "config").mkdir()
+        (self.android / "config" / "secret.env").write_text("API=1\n", encoding="utf-8")
+        # Non-ignored untracked file must NOT be copied.
+        (self.android / "unignored.txt").write_text("do-not-copy\n", encoding="utf-8")
+
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="cfg-test",
+            source_root=self.source_root,
+            writable_repos=["xtplushpaper"],
+            copy_ignored=["xtplushpaper:config/secret.env", "unignored.txt"],
+        )
+        entry = created["writable_repos"][0]
+        wt_android = Path(entry["worktree_path"])
+        self.assertEqual(sorted(entry["passthrough_ignored"]), ["config/secret.env", "local.properties"])
+        self.assertEqual((wt_android / "local.properties").read_text(encoding="utf-8"), "sdk.dir=/fake/sdk\n")
+        self.assertEqual((wt_android / "config" / "secret.env").read_text(encoding="utf-8"), "API=1\n")
+        self.assertFalse((wt_android / "unignored.txt").exists())
+        # Worktree must still be completely clean according to git status.
+        self.assertEqual(self._git(wt_android, "status", "--porcelain"), "")
+
+        # Non-force cleanup succeeds cleanly without leaving untracked leftovers.
+        rc, cleaned = combo_workspace.cleanup_combo_workspace(self.run_dir, "cfg-test")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cleaned["event"], "combo_cleaned")
+        # Source repo's ignored files remain intact.
+        self.assertTrue((self.android / "local.properties").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

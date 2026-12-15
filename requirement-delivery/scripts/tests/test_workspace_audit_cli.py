@@ -99,6 +99,63 @@ class WorkspaceAuditCliTests(unittest.TestCase):
         self.assertEqual(bad_out["out_of_scope_files"], ["other.txt"])
         self.assertTrue(any(v.startswith("out_of_scope_write:") for v in bad_out["violations"]))
 
+    def test_batch_repos_snapshot_and_scoped_verify(self):
+        repo2 = self.root / "backend"
+        repo2.mkdir()
+        subprocess.run(["git", "-C", str(repo2), "init", "-q"], check=True)
+        (repo2 / "api").mkdir()
+        (repo2 / "api" / "v1.py").write_text("ok = True\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo2), "add", "api/v1.py"], check=True)
+        subprocess.run(
+            [
+                "git", "-C", str(repo2),
+                "-c", "user.name=tester", "-c", "user.email=tester@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init",
+            ],
+            check=True,
+        )
+
+        bundle = self.root / "snaps" / "bundle.json"
+        rc, snap_out = self._run_cli(
+            "snapshot", "--repos", f"{self.repo},{repo2}", "--out", str(bundle)
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(snap_out["event"], "snapshot_saved_batch")
+        self.assertEqual(snap_out["repo_count"], 2)
+
+        # Readonly batch check passes when both repos clean.
+        rc, ok_ro = self._run_cli("verify", "--baseline", str(bundle), "--readonly")
+        self.assertEqual(rc, 0)
+        self.assertEqual(ok_ro["event"], "audit_verified_batch")
+        self.assertEqual(ok_ro["passed_count"], 2)
+        self.assertEqual(ok_ro["failed_count"], 0)
+
+        # Scoped allowed_paths lets backend edit api/ while keeping app strictly readonly.
+        (repo2 / "api" / "v1.py").write_text("ok = 2\n", encoding="utf-8")
+        rc, ok_scoped = self._run_cli(
+            "verify", "--baseline", str(bundle), "--allowed-paths", "backend:api/"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(ok_scoped["audit_status"], "passed")
+
+        # Touching unmentioned repo (app) fails because scoped rules treat other repos as readonly.
+        (self.repo / "lib" / "a.txt").write_text("intrusion\n", encoding="utf-8")
+        rc, bad_scoped = self._run_cli(
+            "verify", "--baseline", str(bundle), "--allowed-paths", "backend:api/"
+        )
+        self.assertEqual(rc, 2)
+        self.assertEqual(bad_scoped["failed_count"], 1)
+        app_res = next(r for r in bad_scoped["results"] if r["name"] == "app")
+        self.assertTrue(app_res["readonly"])
+        self.assertTrue(any(v.startswith("readonly_violation:") for v in app_res["violations"]))
+
+        # Single-repo verify can also read a multi-repo bundle baseline.
+        rc, single_ok = self._run_cli(
+            "verify", "--repo", str(repo2), "--baseline", str(bundle), "--allowed-paths", "api/"
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(single_ok["audit_status"], "passed")
+
 
 if __name__ == "__main__":
     unittest.main()

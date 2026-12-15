@@ -24,6 +24,79 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 MANIFEST_FILENAME = ".combo-manifest.json"
+DEFAULT_IGNORED_CONFIG_FILES: Tuple[str, ...] = (
+    "local.properties",
+    "keystore.properties",
+    "key.properties",
+)
+
+
+def _normalize_rel_path(raw: str) -> str:
+    cleaned = raw.strip().replace("\\", "/")
+    if not cleaned or cleaned.startswith("/") or ".." in Path(cleaned).parts:
+        raise ValueError(f"Invalid relative ignored-file path: {raw!r}")
+    return cleaned
+
+
+def _parse_copy_ignored_specs(
+    extra_specs: Optional[List[str]],
+    repo_names: set[str],
+) -> Tuple[List[str], Dict[str, List[str]]]:
+    global_paths: List[str] = []
+    per_repo: Dict[str, List[str]] = {}
+    for item in extra_specs or []:
+        for part in item.split(","):
+            raw = part.strip()
+            if not raw:
+                continue
+            if ":" in raw:
+                prefix, rest = raw.split(":", 1)
+                prefix = prefix.strip()
+                if prefix in repo_names:
+                    rel = _normalize_rel_path(rest)
+                    per_repo.setdefault(prefix, []).append(rel)
+                    continue
+            global_paths.append(_normalize_rel_path(raw))
+    return global_paths, per_repo
+
+
+def _is_git_ignored(repo_root: Path, rel_path: str) -> bool:
+    res = _git(repo_root, "check-ignore", "-q", "--", rel_path, timeout=5)
+    return res.returncode == 0
+
+
+def _passthrough_ignored_configs(
+    source_repo: Path,
+    wt_path: Path,
+    rel_candidates: List[str],
+) -> List[str]:
+    """Copy existing gitignored local build configs from source_repo into wt_path without dirtying git status."""
+    copied: List[str] = []
+    seen: set[str] = set()
+    src_root = source_repo.resolve()
+    dst_root = wt_path.resolve()
+    for rel in rel_candidates:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        src_file = (src_root / rel)
+        try:
+            src_resolved = src_file.resolve()
+            src_resolved.relative_to(src_root)
+        except (OSError, ValueError):
+            continue
+        if not src_resolved.is_file():
+            continue
+        if not _is_git_ignored(src_root, rel):
+            continue
+        dst_file = dst_root / rel
+        if dst_file.exists() or dst_file.is_symlink():
+            copied.append(rel)
+            continue
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_resolved, dst_file)
+        copied.append(rel)
+    return copied
 
 
 def _emit(payload: Dict[str, Any]) -> None:
@@ -108,6 +181,8 @@ def create_combo_workspace(
     source_root: Path,
     writable_repos: List[str],
     link_siblings: bool = True,
+    passthrough_ignored: bool = True,
+    copy_ignored: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     clean_name = _sanitize_name(name)
     run_dir = run_dir.expanduser().resolve()
@@ -146,6 +221,15 @@ def create_combo_workspace(
     ts = int(time.time())
     newly_created: List[Tuple[Path, Path, str]] = []
     writable_entries: List[Dict[str, Any]] = []
+    global_ignored, scoped_ignored = _parse_copy_ignored_specs(copy_ignored, set(repo_names))
+
+    def _ignored_candidates_for(repo_name: str) -> List[str]:
+        items: List[str] = []
+        if passthrough_ignored:
+            items.extend(DEFAULT_IGNORED_CONFIG_FILES)
+        items.extend(global_ignored)
+        items.extend(scoped_ignored.get(repo_name, []))
+        return items
 
     try:
         for repo_name, repo_root, base_head in validated:
@@ -167,6 +251,9 @@ def create_combo_workspace(
                                 existing_base = prev_entry["base_head"]
                     except (OSError, ValueError):
                         pass
+                passed_files = _passthrough_ignored_configs(
+                    repo_root, wt_path, _ignored_candidates_for(repo_name)
+                )
                 writable_entries.append({
                     "name": repo_name,
                     "source_repo": str(repo_root),
@@ -174,6 +261,7 @@ def create_combo_workspace(
                     "branch": existing_branch,
                     "base_head": existing_base,
                     "reused": True,
+                    "passthrough_ignored": passed_files,
                 })
                 continue
 
@@ -184,6 +272,9 @@ def create_combo_workspace(
                     f"git worktree add failed for {repo_name}: {(res.stderr or res.stdout).strip()}"
                 )
             newly_created.append((repo_root, wt_path, branch_name))
+            passed_files = _passthrough_ignored_configs(
+                repo_root, wt_path, _ignored_candidates_for(repo_name)
+            )
             writable_entries.append({
                 "name": repo_name,
                 "source_repo": str(repo_root),
@@ -191,6 +282,7 @@ def create_combo_workspace(
                 "branch": branch_name,
                 "base_head": base_head,
                 "reused": False,
+                "passthrough_ignored": passed_files,
             })
     except Exception:
         _rollback_created(newly_created)
@@ -357,6 +449,16 @@ def cleanup_combo_workspace(
         wt_path = Path(entry["worktree_path"])
         branch = entry["branch"]
         if wt_path.exists():
+            # Remove passthrough gitignored configs copied during create so non-force worktree remove stays clean.
+            wt_resolved = wt_path.resolve()
+            for rel in entry.get("passthrough_ignored") or []:
+                try:
+                    p = (wt_resolved / rel)
+                    p.resolve().relative_to(wt_resolved)
+                    if p.is_file() or p.is_symlink():
+                        p.unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
             rm_args = ["worktree", "remove"]
             if force:
                 rm_args.append("--force")
@@ -421,6 +523,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Do not symlink unmodified sibling directories into the combo workspace.",
     )
+    p_create.add_argument(
+        "--no-passthrough-ignored",
+        action="store_true",
+        help="Disable default passthrough of gitignored local build configs (local.properties/keystore.properties/key.properties).",
+    )
+    p_create.add_argument(
+        "--copy-ignored",
+        action="append",
+        default=[],
+        help="Additional comma-separated or repeatable gitignored relative file paths (or `<repo>:<relpath>`) to copy from source repos.",
+    )
 
     p_status = sub.add_parser("status", help="Inspect dirty files and unmerged commits in a combo workspace.")
     p_status.add_argument("--run-dir", required=True, help="Delivery run directory.")
@@ -445,6 +558,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 source_root=Path(args.source_root),
                 writable_repos=args.writable_repos,
                 link_siblings=not args.no_link_siblings,
+                passthrough_ignored=not args.no_passthrough_ignored,
+                copy_ignored=args.copy_ignored,
             )
             _emit(result)
             return 0

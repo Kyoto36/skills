@@ -11,7 +11,7 @@
 3. **窄任务、直奔定位与精简设计**：写完 `<run_dir>/02-tech-design.md` 后直接进 Stage 4 实现（`simple` / `feature_lite` 快车道免写独立 `02`，在 `04-implementation-report.md` 附 5 行简述即可）。单次派发目标控制在 **≤5 个核心文件 / ≤30 步** 内；若任务过大主动建议拆分，优先直达 Handoff 给出的路径、行号与预消化签名，避免全仓盲扫。
 4. **No-Slop 零废话、三桶脚本分类、日志采样与单测防挂死铁律**：
    - **No-Slop 红线（Stage 4 结束前 `preflight_gate.py` 0-Token 拦截）**：严禁遗留 `TODO`/`FIXME`/`HACK`/`XXX`，严禁在生产代码中塞 `setTimeout`/`Future.delayed`/`time.sleep`/`Thread.sleep` 等魔法延时兜底，严禁写 ≥6 行连续防御性长注释。
-   - **脚本三桶分类铁律**：长期回归单测与经 Gate 1/4 批准的通用项目检查脚本可入业务仓；一次性联调 `mock_server.py`、临时探测脚本一律放 `<run_dir>/_tmp/` 并登记 `temp_paths`，**严禁落盘业务仓库**。
+   - **脚本三桶分类与重型缓存外置铁律**：长期回归单测与经 Gate 1/4 批准的通用项目检查脚本可入业务仓；一次性联调 `mock_server.py`、临时探测脚本放 `<run_dir>/_tmp/`；Python `venv`、Flutter/Gradle scratch 等重型构建临时环境一律放 `/tmp/rd-scratch/<run_id>/`（均登记 `temp_paths`），**严禁落盘业务仓库或将重型 venv/构建缓存塞进 `<run_dir>/_tmp/`**。
    - **日志强制落盘 + 尾行采样（禁上下文雪球）**：任何编译、单测、lint 长命令必须重定向到 `<run_dir>/_tmp/<cmd>.log`，只回显退出码与 `tail -n 40` / `rg -n "ERROR|FAIL"` 关键片段；严禁把几千行终端输出直接打印进对话窗口。
    - **改行为必搜旧断言**：修改默认行为/文案/枚举/动效时，必须用 `rg` 在 `test/` 同步搜索并核对旧断言，防遗留单测流到 Stage 4R/5 返工。
    - **单文件 + 硬超时 + 禁误改锁文件**：单测指定单文件 + `--plain-name`/`--tests`/`-only-testing:`，`flutter test` 必加 **`--no-pub --timeout 60s`**（严禁无故触发 `pub get` 污染 `pubspec.lock` 撞白名单围栏）；Android Gradle 默认 `--no-daemon`。

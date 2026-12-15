@@ -24,8 +24,10 @@
 ├── 05-qa-acceptance-report.md     # 督察司：官方验收报告（Gate 2）
 ├── 06-requirement-acceptance.md   # 筹谋司 & 绘卷司：业务与视觉走查验收报告（Gate 3）
 ├── evidence/                      # 随终态留存的真机/自动化验收截图（严禁指向 _tmp/）
-└── _tmp/                          # 统一临时目录（prompt / jsonl / status / shards / logs，Layer 3 清理）
+└── _tmp/                          # 轻量临时目录（prompt / jsonl / snap / status / logs，Layer 3 清理）
 ```
+
+> **重型构建缓存外置红线**：Python `venv`、Flutter/Gradle scratch 等包含数千文件的重型临时环境**严禁放入 `<run_dir>/_tmp/`**（避免状态目录膨胀至数 GB / 十万碎片文件拖慢巡检），一律放 `/tmp/rd-scratch/<run_id>/` 并登记进 `meta.json.temp_paths`，在 Stage 7 Layer 3 清理一并 `rm -rf`。`combo_workspace.py create` 默认自动透传宿主仓已存在且被 `.gitignore` 忽略的本地构建配置（`local.properties` / `keystore.properties` / `key.properties`，可用 `--copy-ignored` 追加），避免重复手工拷贝或重建构建脚手架。
 
 ## `meta.json` Schema (`v1.0.0`)
 
