@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import cleanup_run
+
+
+class CleanupRunTests(unittest.TestCase):
+    def test_single_run_preserves_worktrees_evidence_and_enforces_scratch_jail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jail = root / "rd-scratch"
+            jailed_dir = jail / "run-1"
+            jailed_dir.mkdir(parents=True)
+            (jailed_dir / "candidate.apk").write_bytes(b"a" * 2048)
+
+            outside_file = root / "do-not-delete.txt"
+            outside_file.write_text("precious", encoding="utf-8")
+
+            run_dir = root / "20261215-demo"
+            (run_dir / "_tmp" / "combo-workspaces" / "mod1").mkdir(parents=True)
+            (run_dir / "_tmp" / "combo-workspaces" / "mod1" / "keep.txt").write_text("wt", encoding="utf-8")
+            (run_dir / "_tmp" / "stage4.snap.json").write_text("{}", encoding="utf-8")
+            (run_dir / "_tmp" / "candidate.apk").write_bytes(b"x" * 4096)
+            (run_dir / "evidence").mkdir(parents=True)
+            (run_dir / "evidence" / "shot.png").write_bytes(b"png")
+            (run_dir / "01-requirement-spec.md").write_text("# spec\n", encoding="utf-8")
+            (run_dir / "01-delivery-brief.md").write_text("# brief\n", encoding="utf-8")
+            (run_dir / "04-implementation-report.md").write_text("# impl\n", encoding="utf-8")
+            (run_dir / "04r-code-review.md").write_text("# review\n", encoding="utf-8")
+            (run_dir / "07-final-delivery-report.md").write_text("# final\n", encoding="utf-8")
+            (run_dir / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": "completed",
+                    "temp_paths": [str(jailed_dir), str(outside_file)],
+                }),
+                encoding="utf-8",
+            )
+
+            # Dry-run leaves everything intact
+            dry = cleanup_run.cleanup_run_dir(run_dir, apply=False, stage7=True, jail_root=jail)
+            self.assertGreater(dry["reclaimable_bytes"], 0)
+            self.assertEqual(dry["deleted_entries"], 0)
+            self.assertEqual(dry["preserved_worktrees"], ["_tmp/combo-workspaces"])
+            self.assertTrue((run_dir / "_tmp" / "candidate.apk").exists())
+            self.assertTrue(jailed_dir.exists())
+
+            # Apply deletes transient _tmp, jailed scratch, and stage7 process docs only
+            applied = cleanup_run.cleanup_run_dir(run_dir, apply=True, stage7=True, jail_root=jail)
+            self.assertGreater(applied["deleted_entries"], 0)
+            self.assertFalse((run_dir / "_tmp" / "candidate.apk").exists())
+            self.assertFalse((run_dir / "_tmp" / "stage4.snap.json").exists())
+            self.assertFalse(jailed_dir.exists())
+            self.assertFalse((run_dir / "01-delivery-brief.md").exists())
+            self.assertFalse((run_dir / "04-implementation-report.md").exists())
+            self.assertFalse((run_dir / "04r-code-review.md").exists())
+
+            # Protected assets remain untouched
+            self.assertTrue(outside_file.exists())
+            self.assertTrue((run_dir / "_tmp" / "combo-workspaces" / "mod1" / "keep.txt").exists())
+            self.assertTrue((run_dir / "evidence" / "shot.png").exists())
+            self.assertTrue((run_dir / "01-requirement-spec.md").exists())
+            self.assertTrue((run_dir / "07-final-delivery-report.md").exists())
+            self.assertTrue((run_dir / "meta.json").exists())
+
+    def test_state_root_gc_only_cleans_terminal_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            (state_root / "scripts").mkdir(parents=True)
+            (state_root / "device-locks").mkdir(parents=True)
+
+            done_run = state_root / "20261214-done"
+            (done_run / "_tmp").mkdir(parents=True)
+            (done_run / "_tmp" / "log.txt").write_text("junk", encoding="utf-8")
+            (done_run / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+
+            paused_run = state_root / "20261214-paused"
+            (paused_run / "_tmp").mkdir(parents=True)
+            (paused_run / "_tmp" / "keep.log").write_text("in-use", encoding="utf-8")
+            (paused_run / "meta.json").write_text(json.dumps({"current_stage": "paused"}), encoding="utf-8")
+
+            missing_meta_run = state_root / "20261215-no-meta"
+            (missing_meta_run / "_tmp").mkdir(parents=True)
+            (missing_meta_run / "_tmp" / "spec.txt").write_text("spec", encoding="utf-8")
+
+            res = cleanup_run.audit_state_root(state_root, older_than_days=0.0, apply=True)
+            self.assertEqual(res["run_count"], 3)
+            self.assertFalse((done_run / "_tmp").exists())
+            self.assertTrue((paused_run / "_tmp" / "keep.log").exists())
+            self.assertTrue((missing_meta_run / "_tmp" / "spec.txt").exists())
+            flagged = {r["run"] for r in res["attention_runs"]}
+            self.assertIn("20261215-no-meta", flagged)
+
+
+if __name__ == "__main__":
+    unittest.main()

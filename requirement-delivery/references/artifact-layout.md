@@ -27,7 +27,7 @@
 └── _tmp/                          # 轻量临时目录（prompt / jsonl / snap / status / logs，Layer 3 清理）
 ```
 
-> **重型构建缓存外置红线**：Python `venv`、Flutter/Gradle scratch 等包含数千文件的重型临时环境**严禁放入 `<run_dir>/_tmp/`**（避免状态目录膨胀至数 GB / 十万碎片文件拖慢巡检），一律放 `/tmp/rd-scratch/<run_id>/` 并登记进 `meta.json.temp_paths`，在 Stage 7 Layer 3 清理一并 `rm -rf`。`combo_workspace.py create` 默认自动透传宿主仓已存在且被 `.gitignore` 忽略的本地构建配置（`local.properties` / `keystore.properties` / `key.properties`，可用 `--copy-ignored` 追加），避免重复手工拷贝或重建构建脚手架。
+> **重型缓存与候选包外置红线**：Python `venv`、Flutter/Gradle scratch、离线预构建候选包（`.apk` / `.ipa` / `.hap` / 固件 `.bin`）及大体积性能采样（`.pftrace`）**严禁放入 `<run_dir>/_tmp/`**（避免状态目录膨胀至数 GB / 十万碎片文件拖慢巡检），一律落盘到 `/tmp/rd-scratch/<run_id>/` 并登记进 `meta.json.temp_paths`（`<run_dir>/_tmp/` 仅保留轻量路径与 SHA-256 文本记录）；Stage 7 收尾优先调用 `python3 <skill_dir>/scripts/cleanup_run.py --run-dir <run_dir> --stage7 --apply` 统一执行安全清理（自动跳过非空 worktree 并仅回收 `/tmp/rd-scratch/` 内路径）。`combo_workspace.py create` 默认自动透传宿主仓已存在且被 `.gitignore` 忽略的本地构建配置（`local.properties` / `keystore.properties` / `key.properties`，可用 `--copy-ignored` 追加），避免重复手工拷贝或重建构建脚手架。
 
 ## `meta.json` Schema (`v1.0.0`)
 

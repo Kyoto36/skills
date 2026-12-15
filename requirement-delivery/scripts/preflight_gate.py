@@ -26,7 +26,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 TODO_RE = re.compile(r"\b(?:TODO|FIXME|HACK|XXX)\b")
 DELAY_RE = re.compile(r"(?:\bsetTimeout\s*\(|\bFuture\.delayed\s*\(|\btime\.sleep\s*\(|\bThread\.sleep\s*\(|\bTask\.sleep\s*\()")
-COMMENT_LINE_RE = re.compile(r"^\s*(?://|#|/\*|\*)")
+DOC_BLOCK_START_RE = re.compile(r"^\s*/\*\*(?!/)")
+PLAIN_BLOCK_START_RE = re.compile(r"^\s*/\*(?!\*)")
+DOC_LINE_RE = re.compile(r"^\s*///")
+INLINE_COMMENT_RE = re.compile(r"^\s*(?://(?!/?/)|#)")
+BLOCK_CONT_RE = re.compile(r"^\s*\*")
 
 TOOLING_EXTENSIONS = {".py", ".sh", ".bash", ".zsh"}
 TOOLING_FILENAMES = {
@@ -72,34 +76,70 @@ def _scan_added_lines(file_path: str, added_lines: List[Tuple[int, str]]) -> Lis
     findings: List[Dict[str, Any]] = []
     comment_streak = 0
     comment_start = 0
+    in_doc_block = False
+    in_plain_block = False
     is_test_file = any(tok in file_path.lower() for tok in ("test/", "tests/", "_test.", ".test.", ".spec."))
+
+    def _flush_streak() -> None:
+        nonlocal comment_streak
+        if comment_streak >= 6:
+            findings.append({
+                "type": "long_comment_block",
+                "file": file_path,
+                "line": comment_start,
+                "snippet": f"{comment_streak} consecutive comment lines (check for defensive slop comments)",
+            })
+        comment_streak = 0
 
     for lineno, text in added_lines:
         if TODO_RE.search(text):
             findings.append({"type": "todo_marker", "file": file_path, "line": lineno, "snippet": text.strip()[:120]})
         if not is_test_file and DELAY_RE.search(text):
             findings.append({"type": "magic_delay", "file": file_path, "line": lineno, "snippet": text.strip()[:120]})
-        if COMMENT_LINE_RE.match(text):
+
+        if in_doc_block:
+            _flush_streak()
+            if "*/" in text:
+                in_doc_block = False
+            continue
+
+        if DOC_BLOCK_START_RE.match(text):
+            _flush_streak()
+            if "*/" not in text[text.find("/**") + 3 :]:
+                in_doc_block = True
+            continue
+
+        if DOC_LINE_RE.match(text):
+            _flush_streak()
+            continue
+
+        if PLAIN_BLOCK_START_RE.match(text):
             if comment_streak == 0:
                 comment_start = lineno
             comment_streak += 1
-        else:
-            if comment_streak >= 6:
-                findings.append({
-                    "type": "long_comment_block",
-                    "file": file_path,
-                    "line": comment_start,
-                    "snippet": f"{comment_streak} consecutive comment lines (check for defensive slop comments)",
-                })
-            comment_streak = 0
+            if "*/" not in text[text.find("/*") + 2 :]:
+                in_plain_block = True
+            continue
 
-    if comment_streak >= 6:
-        findings.append({
-            "type": "long_comment_block",
-            "file": file_path,
-            "line": comment_start,
-            "snippet": f"{comment_streak} consecutive comment lines (check for defensive slop comments)",
-        })
+        if in_plain_block:
+            if comment_streak == 0:
+                comment_start = lineno
+            comment_streak += 1
+            if "*/" in text:
+                in_plain_block = False
+            continue
+
+        if INLINE_COMMENT_RE.match(text):
+            if comment_streak == 0:
+                comment_start = lineno
+            comment_streak += 1
+        elif BLOCK_CONT_RE.match(text):
+            # Continuation lines of an existing doc comment hunk in unified=0 diff
+            _flush_streak()
+        else:
+            _flush_streak()
+
+    _flush_streak()
     return findings
 
 
@@ -213,14 +253,50 @@ def run_preflight(repo: Path, run_checks: bool = False, max_files_warn: int = 5)
     }
 
 
+def run_preflight_batch(repos: List[Path], run_checks: bool = False, max_files_warn: int = 5) -> Dict[str, Any]:
+    results: List[Dict[str, Any]] = []
+    failed_repos: List[str] = []
+    new_tooling: List[str] = []
+    total_changed = 0
+    total_slop = 0
+    for repo in repos:
+        res = run_preflight(repo, run_checks=run_checks, max_files_warn=max_files_warn)
+        results.append(res)
+        total_changed += int(res.get("changed_file_count", 0))
+        total_slop += int(res.get("slop_findings_count", 0))
+        repo_name = Path(res.get("repo", str(repo))).name
+        for tf in res.get("new_tooling_files_need_approval", []):
+            new_tooling.append(f"{repo_name}:{tf}")
+        if not res.get("passed", False):
+            failed_repos.append(str(res.get("repo", repo)))
+    return {
+        "event": "preflight_gate_batch",
+        "repo_count": len(results),
+        "passed": len(failed_repos) == 0,
+        "failed_repos": failed_repos,
+        "total_changed_files": total_changed,
+        "total_slop_findings": total_slop,
+        "new_tooling_files_need_approval": sorted(new_tooling),
+        "results": results,
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="0-Token deterministic preflight gate (No-Slop + 3-Bucket script audit + stack checks).")
-    parser.add_argument("--repo", required=True, help="Target Git repository directory.")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--repo", help="Target Git repository directory.")
+    group.add_argument("--repos", help="Comma-separated target Git repository directories for single-command batch preflight.")
     parser.add_argument("--run-checks", action="store_true", help="Also run auto-detected stack static checks (e.g. flutter analyze, ruff).")
     parser.add_argument("--max-files-warn", type=int, default=5, help="Warn if changed files exceed narrow-task target (default: 5).")
     args = parser.parse_args(argv)
 
-    res = run_preflight(Path(args.repo).expanduser().resolve(), run_checks=args.run_checks, max_files_warn=args.max_files_warn)
+    if args.repos:
+        repo_list = [Path(p.strip()).expanduser().resolve() for p in args.repos.split(",") if p.strip()]
+        if not repo_list:
+            parser.error("--repos must include at least one repository path.")
+        res = run_preflight_batch(repo_list, run_checks=args.run_checks, max_files_warn=args.max_files_warn)
+    else:
+        res = run_preflight(Path(args.repo).expanduser().resolve(), run_checks=args.run_checks, max_files_warn=args.max_files_warn)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("passed") else 1
 

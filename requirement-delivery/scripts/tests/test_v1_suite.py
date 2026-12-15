@@ -811,6 +811,78 @@ class WatcherAndInstallTests(unittest.TestCase):
             self.assertIn("mock_server.py", report["new_tooling_files_need_approval"])
             self.assertIsNotNone(report["narrow_task_warning"])
 
+    def test_preflight_gate_allows_doc_comments_and_supports_batch_repos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_ok = Path(tmp) / "repo_ok"
+            repo_bad = Path(tmp) / "repo_bad"
+            for r in (repo_ok, repo_bad):
+                r.mkdir()
+                subprocess.run(["git", "init", "-q"], cwd=r, check=True)
+                subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=r, check=True)
+                subprocess.run(["git", "config", "user.name", "T"], cwd=r, check=True)
+                (r / "init.txt").write_text("base\n", encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=r, check=True)
+                subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=r, check=True)
+
+            # 9-line KDoc + 7-line Dartdoc must NOT false-positive as defensive slop
+            (repo_ok / "Normalizer.kt").write_text(
+                "/**\n"
+                " * Line 1\n"
+                " * Line 2\n"
+                " * Line 3\n"
+                " * Line 4\n"
+                " * Line 5\n"
+                " * Line 6\n"
+                " * Line 7\n"
+                " */\n"
+                "fun normalize() {}\n",
+                encoding="utf-8",
+            )
+            (repo_ok / "widget.dart").write_text(
+                "/// Doc 1\n"
+                "/// Doc 2\n"
+                "/// Doc 3\n"
+                "/// Doc 4\n"
+                "/// Doc 5\n"
+                "/// Doc 6\n"
+                "/// Doc 7\n"
+                "class Demo {}\n",
+                encoding="utf-8",
+            )
+            ok_report = preflight_gate.run_preflight(repo_ok, run_checks=False)
+            self.assertTrue(ok_report["passed"], ok_report)
+            self.assertEqual(ok_report["slop_findings_count"], 0)
+
+            # Plain /* ... */ block >= 6 lines and TODO inside KDoc must still be flagged
+            (repo_bad / "Slop.kt").write_text(
+                "/*\n"
+                " * defensive 1\n"
+                " * defensive 2\n"
+                " * defensive 3\n"
+                " * defensive 4\n"
+                " * defensive 5\n"
+                " */\n"
+                "/**\n"
+                " * TODO: remove hack\n"
+                " */\n"
+                "fun bad() {}\n",
+                encoding="utf-8",
+            )
+            batch = preflight_gate.run_preflight_batch([repo_ok, repo_bad], run_checks=False)
+            self.assertEqual(batch["event"], "preflight_gate_batch")
+            self.assertEqual(batch["repo_count"], 2)
+            self.assertFalse(batch["passed"])
+            self.assertEqual(len(batch["failed_repos"]), 1)
+            bad_types = {f["type"] for f in batch["results"][1]["slop_findings"]}
+            self.assertIn("long_comment_block", bad_types)
+            self.assertIn("todo_marker", bad_types)
+
+            # CLI exit code checks
+            rc_ok = preflight_gate.main(["--repos", str(repo_ok)])
+            self.assertEqual(rc_ok, 0)
+            rc_fail = preflight_gate.main(["--repos", f"{repo_ok},{repo_bad}"])
+            self.assertEqual(rc_fail, 1)
+
     def test_dispatch_allows_non_git_workspace_for_design_officer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "non-git-design-dir"
