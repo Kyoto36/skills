@@ -16,7 +16,10 @@
 
 `config/roles.json` (`v1.0.0`) 保存各司零 Token 探测到的精确 **`available_models`** 与推荐基线 **`default_routing`**（`selection_mode: "auto_with_baseline"`，绝不写死）：
 
-1. **开局自主确定（亮明精确模型 ID）**：Stage 1 由枢密/筹谋司以 `default_routing` 为起点，结合真实复杂度从 `available_models` 中选出具体模型与 `effort`（如 `claude-sonnet-5-5 (high)`、`gpt-6.2-sol (medium)`、`gemini-4-neon-high`），并在 **Gate 1 显式亮牌**供用户确认或临时覆盖。
+1. **开局自主确定（亮明精确模型 ID，异构分工 + 默认 `medium` 起步）**：Stage 1 由枢密/筹谋司以 `default_routing` 为起点，按各模型擅长分工选型并在 **Gate 1 显式亮牌**供用户确认或临时覆盖：
+   - **工造司**：主力编码/重构/返工锁定 `claude-sonnet-5-5 (medium)`；`claude-opus-5-5 (high)` 仅留给 Stage 3A 复杂架构与跨端契约定型，或同根因 2 轮修不掉时的精准兜底。
+   - **御史司（异构交叉审校）**：常规/复杂改动默认用 **Codex `gpt-6.2-sol (medium)`** 异构审查 Claude 产出（仅高危安全/并发升 `high`）；≤3 文件文案/配置极简审校走 `claude-haiku-5-5 (low)`（支持 `default_routing[tier].provider` 跨引擎路由）；**严禁给御史司派 `claude-opus-5-5`**（实测极易过度深挖、耗时翻倍）。
+   - **督察司**：简单回归用 `gpt-6-luna (low)`；常规单测与清晰真机用例用 **`gpt-6.2-sol (medium)`**；仅多端疑难复现升 `high`。
 2. **运行期自动升档（Escalation）**：遇以下情况自动向高配模型/高思考等级升档，并用 `--escalation-reason` 留痕：
    - 同根因返工 **≥ 2 轮**仍未收敛；
    - 御史司查出深层架构/并发漏洞；

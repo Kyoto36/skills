@@ -1115,6 +1115,83 @@ class WatcherAndInstallTests(unittest.TestCase):
         self.assertEqual(routing["complex_plan"]["model"], "claude-opus-5-5")
         self.assertEqual(routing["complex_plan"]["effort"], "high")
 
+    def test_heterogeneous_review_routing_and_per_tier_provider_dispatch(self) -> None:
+        codex_probe = {
+            "installed": True,
+            "ready": True,
+            "default_model": "gpt-6.2-sol",
+            "supported_efforts": ["low", "medium", "high"],
+            "available_models": [
+                {"id": "gpt-6.2-sol", "tier": "balanced", "efforts": ["low", "medium", "high"]},
+                {"id": "gpt-6.2-astra", "tier": "flagship", "efforts": ["low", "medium", "high"]},
+                {"id": "gpt-6-luna", "tier": "fast", "efforts": ["low", "medium", "high"]},
+            ],
+        }
+        claude_probe = {
+            "installed": True,
+            "ready": True,
+            "default_model": "claude-sonnet-5-5",
+            "supported_efforts": ["low", "medium", "high"],
+            "available_models": [
+                {"id": "claude-haiku-5-5", "tier": "fast", "efforts": ["low", "medium", "high"]},
+                {"id": "claude-sonnet-5-5", "tier": "balanced", "efforts": ["low", "medium", "high"]},
+                {"id": "claude-opus-5-5", "tier": "flagship", "efforts": ["low", "medium", "high"]},
+            ],
+        }
+        # With both codex and claude ready: simple -> claude haiku (low), standard & complex_plan -> codex sol (medium)
+        _, routing = install._recommend_routing_from_probe(
+            "codex", codex_probe, role_key="review_officer", readonly=True,
+            all_providers={"codex": codex_probe, "claude": claude_probe},
+        )
+        self.assertEqual(routing["simple"], {"provider": "claude", "model": "claude-haiku-5-5", "effort": "low"})
+        self.assertEqual(routing["standard"], {"model": "gpt-6.2-sol", "effort": "medium"})
+        self.assertEqual(routing["complex_plan"], {"model": "gpt-6.2-sol", "effort": "medium"})
+
+        # Without claude ready: simple falls back to codex fast model (gpt-6-luna low)
+        _, routing_codex_only = install._recommend_routing_from_probe(
+            "codex", codex_probe, role_key="review_officer", readonly=True,
+            all_providers={"codex": codex_probe, "claude": {"installed": False, "ready": False}},
+        )
+        self.assertEqual(routing_codex_only["simple"], {"model": "gpt-6-luna", "effort": "low"})
+
+        # dispatch_officer resolves per-tier provider cleanly for review_officer
+        role_cfg = {
+            "binding_type": "cli_tool",
+            "provider": "codex",
+            "readonly": True,
+            "slim_bare_mode": True,
+            "selection_mode": "auto_with_baseline",
+            "default_routing": routing,
+        }
+        self.assertEqual(dispatch_officer._resolve_provider(role_cfg, "simple"), "claude")
+        self.assertEqual(dispatch_officer._resolve_provider(role_cfg, "standard"), "codex")
+        self.assertEqual(dispatch_officer._resolve_provider(role_cfg, "complex_plan"), "codex")
+        self.assertEqual(dispatch_officer._resolve_provider(role_cfg, "simple", cli_model="gpt-6.2-sol"), "codex")
+        self.assertEqual(dispatch_officer._resolve_provider(role_cfg, "standard", cli_provider="claude"), "claude")
+
+        ns_simple = mock.Mock(
+            role="review_officer", tier="simple", provider=None, model=None, effort=None,
+            readonly=False, readonly_view_dirs=[], extra_add_dir=[], sandbox=None,
+            permission_mode=None, allowed_tools=None, disallowed_tools=None, autocompact="auto",
+            profile=None, resume=None, ephemeral=False, max_budget_usd=None, max_steps=None,
+            workspace="/tmp/ws", run_dir="/tmp/run", final_file=Path("/tmp/run/final.md"),
+        )
+        with mock.patch("adapters.claude._has_api_token", return_value=(True, "env:ANTHROPIC_AUTH_TOKEN")), \
+             mock.patch("adapters.claude._load_claude_settings", return_value=(None, {})):
+            cmd_s, meta_s, _ = dispatch_officer.build_command_for_role(ns_simple, role_cfg, "review")
+        self.assertEqual(meta_s["preset"], "claude")
+        self.assertEqual(meta_s["model_applied"], "claude-haiku-5-5")
+        self.assertIn("--restricted", cmd_s)
+
+        ns_std = mock.Mock(**{**ns_simple.__dict__, "tier": "standard"})
+        cmd_std, meta_std, _ = dispatch_officer.build_command_for_role(ns_std, role_cfg, "review")
+        self.assertEqual(meta_std["preset"], "codex")
+        self.assertEqual(meta_std["model_applied"], "gpt-6.2-sol")
+        self.assertEqual(meta_std["effort"], "medium")
+        self.assertEqual(meta_std["sandbox"], "read-only")
+        self.assertIn("-s", cmd_std)
+        self.assertEqual(cmd_std[cmd_std.index("-s") + 1], "read-only")
+
     def test_dispatch_waits_for_concurrent_prompt_file_and_tail_orders_summary(self) -> None:
         import threading
         import time

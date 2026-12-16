@@ -92,7 +92,28 @@ def _load_role_config(config_path: Path, role: str) -> Dict[str, Any]:
     return roles[role]
 
 
-def _resolve_provider(role_cfg: Dict[str, Any]) -> str:
+def _resolve_tier_entry(role_cfg: Dict[str, Any], tier: Optional[str]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    routing = role_cfg.get("default_routing") if isinstance(role_cfg.get("default_routing"), dict) else {}
+    effective_tier = tier or ("standard" if isinstance(routing.get("standard"), dict) else None)
+    tier_entry = routing.get(effective_tier) if (effective_tier and isinstance(routing.get(effective_tier), dict)) else None
+    return effective_tier, tier_entry
+
+
+def _resolve_provider(
+    role_cfg: Dict[str, Any],
+    tier: Optional[str] = None,
+    cli_provider: Optional[str] = None,
+    cli_model: Optional[str] = None,
+) -> str:
+    if cli_provider and cli_provider.strip():
+        return cli_provider.strip().lower()
+    sel_mode = str(role_cfg.get("selection_mode") or "auto_with_baseline")
+    if sel_mode != "fixed":
+        _, tier_entry = _resolve_tier_entry(role_cfg, tier)
+        if tier_entry and tier_entry.get("provider"):
+            tier_model = tier_entry.get("model")
+            if not cli_model or cli_model == tier_model:
+                return str(tier_entry["provider"]).strip().lower()
     return (role_cfg.get("provider") or role_cfg.get("cli_preset") or "").strip().lower()
 
 
@@ -103,9 +124,7 @@ def _resolve_model_and_effort(
     cli_effort: Optional[str],
 ) -> Tuple[Optional[str], Optional[str], str]:
     """Resolve effective (model, effort, source_note) supporting default_routing + dynamic overrides."""
-    routing = role_cfg.get("default_routing") if isinstance(role_cfg.get("default_routing"), dict) else {}
-    effective_tier = tier or ("standard" if isinstance(routing.get("standard"), dict) else None)
-    tier_entry = routing.get(effective_tier) if (effective_tier and isinstance(routing.get(effective_tier), dict)) else None
+    _, tier_entry = _resolve_tier_entry(role_cfg, tier)
 
     # Fixed mode locks to fixed_model/default_routing unless absent
     sel_mode = str(role_cfg.get("selection_mode") or "auto_with_baseline")
@@ -643,8 +662,14 @@ def run_env_check(config_path: Path, extra_tools_args: List[str], check_devices:
             for role_id, rcfg in roles.items():
                 if not isinstance(rcfg, dict) or rcfg.get("binding_type") != "cli_tool":
                     continue
-                prov = _resolve_provider(rcfg)
-                if prov and prov not in providers_checked:
+                provs_to_check = [_resolve_provider(rcfg)]
+                routing = rcfg.get("default_routing") if isinstance(rcfg.get("default_routing"), dict) else {}
+                for t_cfg in routing.values():
+                    if isinstance(t_cfg, dict) and t_cfg.get("provider"):
+                        provs_to_check.append(str(t_cfg["provider"]).strip().lower())
+                for prov in dict.fromkeys(p for p in provs_to_check if p):
+                    if prov in providers_checked:
+                        continue
                     try:
                         providers_checked[prov] = get_adapter(prov).probe().to_dict()
                     except Exception as exc:
@@ -674,7 +699,7 @@ def build_command_for_role(
             f"Role '{args.role}' has binding_type='{role_cfg.get('binding_type')}', expected 'cli_tool'. "
             "For custom_agent/prompt_role, use host native subagents (references/session-runtime.md)."
         )
-    provider = _resolve_provider(role_cfg)
+    provider = _resolve_provider(role_cfg, args.tier, getattr(args, "provider", None), args.model)
     adapter = get_adapter(provider)
     eff_model, eff_effort, routing_source = _resolve_model_and_effort(
         role_cfg, args.tier, args.model, args.effort
@@ -735,6 +760,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--run-dir", help="Conversation Artifacts run directory.")
     parser.add_argument("--prompt-file", help="Path to UTF-8 prompt file.")
     parser.add_argument("--config", default=None, help="Optional roles.json path.")
+    parser.add_argument("--provider", default=None, choices=("claude", "codex", "agy", "gemini", "custom"), help="Optional CLI provider override (e.g. heterogeneous review tier).")
     parser.add_argument("--model", default=None, help="Explicit model override (overrides default_routing).")
     parser.add_argument("--effort", default=None, help="Explicit reasoning effort override; claude accepts low|medium|high|xhigh|max.")
     parser.add_argument("--permission-mode", default=None, help="Claude/AGY permission mode.")
@@ -885,7 +911,7 @@ def _dispatch(args, role_cfg, workspace, run_dir, prompt_file, tag):
     history_path = run_dir / "dispatch-history.jsonl"
 
     try:
-        provider = _resolve_provider(role_cfg)
+        provider = _resolve_provider(role_cfg, args.tier, getattr(args, "provider", None), args.model)
         if args.resume and provider == "codex":
             _resolve_resume_sandbox(args, history_path)
         argv_cmd, meta, adapter = build_command_for_role(args, role_cfg, prompt_text)

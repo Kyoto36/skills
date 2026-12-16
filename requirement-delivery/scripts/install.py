@@ -85,6 +85,7 @@ def _recommend_routing_from_probe(
     probe_info: Dict[str, Any],
     role_key: str,
     readonly: bool,
+    all_providers: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, str]]]:
     """Build exact available_models and baseline default_routing from zero-token probe output."""
     models = list(probe_info.get("available_models") or [])
@@ -125,11 +126,28 @@ def _recommend_routing_from_probe(
 
     # Cost-conscious defaults: avoid putting expensive flagship models (gpt-6.2-astra / gemini-4-carbon / opus)
     # on routine tiers; keep them in available_models for runtime escalation when truly needed.
+    # For review_officer, keep standard/complex at balanced+medium (never Opus) and prefer lightweight
+    # claude-haiku on `simple` when Claude is also ready for fast non-divergent micro-reviews.
     if readonly or role_key == "review_officer":
+        simple_node = _node(fast_m, "low")
+        if provider == "codex" and isinstance(all_providers, dict):
+            claude_info = all_providers.get("claude") or {}
+            if claude_info.get("installed") and claude_info.get("ready"):
+                claude_models = claude_info.get("available_models") or []
+                claude_fast = next(
+                    (
+                        str(m["id"])
+                        for m in claude_models
+                        if m.get("tier") == "fast" and m.get("source") != "alias_fallback"
+                    ),
+                    None,
+                )
+                if claude_fast:
+                    simple_node = {"provider": "claude", "model": claude_fast, "effort": "low"}
         routing = {
-            "simple": _node(fast_m, "low"),
+            "simple": simple_node,
             "standard": _node(bal_m, "medium"),
-            "complex_plan": _node(bal_m, "high"),
+            "complex_plan": _node(bal_m, "medium"),
         }
     elif role_key == "qa_officer":
         routing = {
@@ -179,7 +197,9 @@ def _migrate_v03_role(role_key: str, old_cfg: Dict[str, Any], template_cfg: Dict
         if old_cfg.get("invocation_template"):
             merged["invocation_template"] = old_cfg["invocation_template"]
         pinfo = providers.get(prov) or {}
-        avail, routing = _recommend_routing_from_probe(prov, pinfo, role_key, bool(merged.get("readonly")))
+        avail, routing = _recommend_routing_from_probe(
+            prov, pinfo, role_key, bool(merged.get("readonly")), all_providers=providers
+        )
         merged["available_models"] = avail
         merged["default_routing"] = old_cfg.get("default_routing") or routing
         if old_cfg.get("fixed_model"):
@@ -307,7 +327,11 @@ def _build_role_entry(
 
     custom_probe_res: Optional[Dict[str, Any]] = None
     if binding_type == "cli_tool":
-        default_prov = str((old_cfg or {}).get("provider") or (old_cfg or {}).get("cli_preset") or ("codex" if role_key == "qa_officer" else "claude"))
+        if role_key in {"qa_officer", "review_officer"}:
+            fallback_prov = "codex" if (providers.get("codex") or {}).get("installed") else "claude"
+        else:
+            fallback_prov = "claude"
+        default_prov = str((old_cfg or {}).get("provider") or (old_cfg or {}).get("cli_preset") or fallback_prov)
         if args.non_interactive:
             prov = (cli_preset or ("custom" if cli_cmd else default_prov)).lower()
             if prov == "custom" and cli_cmd:
@@ -332,13 +356,15 @@ def _build_role_entry(
             routing = {"simple": {"model": "default"}, "standard": {"model": "default"}, "complex_plan": {"model": "default"}}
         else:
             pinfo = providers.get(prov) or {}
-            avail, routing = _recommend_routing_from_probe(prov, pinfo, role_key, readonly)
+            avail, routing = _recommend_routing_from_probe(prov, pinfo, role_key, readonly, all_providers=providers)
             if cli_models:
                 custom_ids = [x.strip() for x in cli_models.split(",") if x.strip()]
                 avail = [{"id": m, "tier": "balanced", "efforts": pinfo.get("supported_efforts") or []} for m in custom_ids]
 
         entry["available_models"] = avail
         entry["default_routing"] = routing
+        if prov != "claude" and any(isinstance(v, dict) and v.get("provider") == "claude" for v in routing.values()):
+            entry["slim_bare_mode"] = True
 
         if prov == "codex":
             profs = (providers.get("codex") or {}).get("profiles") or []
@@ -354,7 +380,8 @@ def _build_role_entry(
         else:
             print("    已根据本机探测生成精确基线路由:")
             for k, v in routing.items():
-                print(f"      {k:<14} -> {v.get('model')} ({v.get('effort', 'default')})")
+                p_prefix = f"{v['provider']}:" if v.get("provider") and v.get("provider") != prov else ""
+                print(f"      {k:<14} -> {p_prefix}{v.get('model')} ({v.get('effort', 'default')})")
             model_mode = cli_model or prompt_value("运行期模型模式 (auto=按基线并支持实战升降档 / 或输入固定模型名)", "auto")
 
         if model_mode == "auto":
