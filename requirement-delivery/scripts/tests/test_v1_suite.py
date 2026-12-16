@@ -1180,10 +1180,13 @@ class WatcherAndInstallTests(unittest.TestCase):
         self.assertFalse(dispatch_officer._matches_any_glob("pubspec.lock", globs))
 
     def test_codex_device_qa_default_max_steps_and_turn_cap_relay(self) -> None:
-        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", None), 120)
-        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "workspace-write", None), 80)
-        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "bypassPermissions", None), 80)
-        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", 60), 60)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", None, role="qa_officer"), 160)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "workspace-write", None, role="qa_officer"), 160)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "bypassPermissions", None, role="tech_officer"), 160)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "read-only", None, readonly=True, role="review_officer"), 60)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "bypassPermissions", None, role="review_officer"), 60)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("codex", "danger-full-access", 60, role="qa_officer"), 60)
+        self.assertEqual(dispatch_officer._resolve_default_max_steps("claude", "read-only", 0, readonly=True, role="review_officer"), 0)
 
         # Verify Codex turn_index >= 3 sets recommend_fresh_session=True even below 20M cache
         with tempfile.TemporaryDirectory() as tmp:
@@ -1235,7 +1238,7 @@ class WatcherAndInstallTests(unittest.TestCase):
             rc = dispatch_officer._execute(ns, dispatch_rec, meta, _FakeCodex(), [sys.executable, "-c", "print('ok')"], [], 1000.0)
             self.assertEqual(rc, 0)
             st = json.loads((run_dir / "_tmp" / "qa-r3.status.json").read_text(encoding="utf-8"))
-            self.assertEqual(st["max_steps"], 120)
+            self.assertEqual(st["max_steps"], 160)
             self.assertEqual(st["turn_index"], 3)
             self.assertTrue(st["recommend_fresh_session"])
 

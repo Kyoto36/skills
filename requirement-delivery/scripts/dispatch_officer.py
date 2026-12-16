@@ -375,13 +375,20 @@ def run_status_report(run_dir: Path) -> int:
     return 0
 
 
-def _resolve_default_max_steps(provider: str, sandbox: Optional[str], explicit_max_steps: Optional[int]) -> int:
-    """Default to 120 steps for Codex full-access device/build QA, 80 otherwise."""
+def _resolve_default_max_steps(
+    provider: str,
+    sandbox: Optional[str],
+    explicit_max_steps: Optional[int],
+    *,
+    readonly: bool = False,
+    role: Optional[str] = None,
+) -> int:
+    """Use max_steps as an extreme runaway fuse (160 for coding/QA, 60 for readonly review)."""
     if explicit_max_steps is not None:
         return explicit_max_steps
-    if provider == "codex" and sandbox == "danger-full-access":
-        return 120
-    return 80
+    if readonly or role == "review_officer":
+        return 60
+    return 160
 
 
 def _effective_hard_step_cap(preset: str, max_steps: int) -> int:
@@ -677,7 +684,9 @@ def build_command_for_role(
     # `claude --restricted` confines the file tools to the working dirs plus --add-dir.
     view_dirs = list(getattr(args, "readonly_view_dirs", []) or []) if readonly else []
     add_dirs = list(dict.fromkeys([*(args.extra_add_dir or []), *view_dirs]))
-    eff_max_steps = _resolve_default_max_steps(provider, args.sandbox, args.max_steps)
+    eff_max_steps = _resolve_default_max_steps(
+        provider, args.sandbox, args.max_steps, readonly=readonly, role=args.role
+    )
     cmd, meta = adapter.build_command(
         prompt_text=prompt_text,
         workspace=str(args.workspace),
@@ -733,7 +742,7 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--disallowed-tools", default=None, help="Extra disallowed tools appended to defaults.")
     parser.add_argument("--autocompact", default="auto", help="Claude --autocompact threshold.")
     parser.add_argument("--max-budget-usd", type=float, default=None, help="Optional Claude --max-budget-usd cap.")
-    parser.add_argument("--max-steps", type=int, default=None, help="Hard per-dispatch tool-step cap to prevent runaway token burn (default: 120 for codex danger-full-access QA, 80 otherwise; 0 disables).")
+    parser.add_argument("--max-steps", type=int, default=None, help="Extreme runaway tool-step fuse (default: 60 for readonly/review_officer, 160 for coding/design/QA; 0 disables).")
     parser.add_argument("--ephemeral", action="store_true", help="One-shot session without disk persistence where supported.")
     parser.add_argument("--readonly", action="store_true", help="Enforce strict read-only mode (auto-enabled when role_cfg.readonly is true).")
     parser.add_argument("--repo-readonly", action="store_true", help="Keep <run_dir> writable while treating the code repo as read-only via an ephemeral detached worktree (eliminates Stage 3A/3B/4 lock contention).")
@@ -973,7 +982,13 @@ def _execute(args, dispatch, meta, adapter, argv_cmd, readonly_deps, t0_epoch):
     stopped_by_step_cap = False
     step_count = 0
     last_action = None
-    max_steps = _resolve_default_max_steps(provider, meta.get("sandbox"), args.max_steps)
+    max_steps = _resolve_default_max_steps(
+        provider,
+        meta.get("sandbox"),
+        args.max_steps,
+        readonly=bool(meta.get("readonly")),
+        role=args.role,
+    )
     _append_history(history_path, "started", dispatch)
     base_status = {**dispatch, "dispatcher_pid": os.getpid(), "started_epoch": t0_epoch}
     _write_status_atomic(status_path, {**base_status, "state": "running"})

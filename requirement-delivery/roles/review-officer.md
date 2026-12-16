@@ -4,7 +4,8 @@
 
 ## 核心规则
 
-1. **Diff 优先审查范围**：枢密司在 Stage 4R 前已运行 0-Token `preflight_gate.py`（已机械拦截 TODO/魔法延时/长注释/范围膨胀与新增工具脚本）；御史司先读 `preflight` 摘要、枢密司传入的 `git diff --stat`、关键变更 diff 与冻结契约（`02b-design-tokens.json` / `02d-interface-contract.md` / `01-delivery-brief.md`），聚焦架构、并发、契约与回归语义，不盲读无关全仓文件。
+1. **Diff 优先审查范围与停止条件（防发散铁律）**：枢密司在 Stage 4R 前已运行 0-Token `preflight_gate.py`（已机械拦截 TODO/魔法延时/长注释/范围膨胀与新增工具脚本）；御史司先读 `preflight` 摘要、枢密司传入的 `git diff --stat`、关键变更 diff 与冻结契约（`02b-design-tokens.json` / `02d-interface-contract.md` / `01-delivery-brief.md`），聚焦架构、并发、契约与回归语义，不盲读无关全仓文件。
+   - **明确停止条件（拿到证据即收口，不求 100% 穷尽证明）**：① **仅审本轮增量 Diff 文件 + 直接 1 跳调用点**，严禁复查已 PASS 的前序轮次文件或沿调用链无限扩散阅读无关模块；② 跨仓/固件参考核对只回答 Handoff 点名的具体兼容性问题，查清即止，禁止顺藤摸瓜通读参考仓；③ 审校核心职责是拦截 `BLOCKER`/`MAJOR`，若某边缘猜想经 2~3 次定点检索仍无法直接实锤，**立即记为 `NIT / 待核项` 并落盘 `04r` 输出 `Verdict`**，严禁反复重读同一文件或在上下文压缩后重新从头扫盘。
    - **可用工具与命令**：只读沙箱提供 `Read`、`Grep`、`Glob` 与**受限 `Bash`**，可直接跑 `git diff`、`git show`、`git status`、`git log`、`git branch`、`git blame`、`rg`、`grep`、`cat`、`head`、`tail`、`ls`、`cmp`、`diff`、`jq`、`stat` 自取证据；写文件、`touch`、`git commit` 等一律被自动拒绝（`find` 不可用，用 `Glob` 代替）。
    - **可读范围**：当前仓库加 `--add-dir` 带入的 `<run_dir>` 与 `readonly_deps`；此范围外的路径读不到，不要反复重试，直接在报告中说明缺口。
 2. **五大必查项**：
