@@ -137,6 +137,76 @@ class CleanupRunTests(unittest.TestCase):
             finally:
                 cleanup_run.OVERSIZED_TMP_DIR_BYTES = orig_dir_limit
 
+    def test_worktree_caches_scratch_audit_and_stage7_multi_round_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            jail = root / "rd-scratch"
+
+            # Completed run with multi-round 07/08 process docs + oversized trace + matched scratch
+            done_run = state_root / "20261217-multi"
+            done_run.mkdir(parents=True)
+            (done_run / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+            (done_run / "07-final-delivery-report.md").write_text("# final\n", encoding="utf-8")
+            (done_run / "07-prep-ios.md").write_text("# prep\n", encoding="utf-8")
+            (done_run / "08-fix-android.md").write_text("# fix\n", encoding="utf-8")
+            (done_run / "08r-review-ios.md").write_text("# rev\n", encoding="utf-8")
+            (done_run / "dump.pftrace.gz").write_bytes(b"p" * (2 * 1024 * 1024))
+
+            # Active run with heavy build cache inside protected combo-workspace + active scratch
+            active_run = state_root / "20261217-active"
+            cache_dir = active_run / "_tmp" / "combo-workspaces" / "mod1" / "app" / "build"
+            cache_dir.mkdir(parents=True)
+            (cache_dir / "classes.dex").write_bytes(b"b" * 4096)
+            (active_run / "meta.json").write_text(json.dumps({"current_stage": "stage_4_implementation"}), encoding="utf-8")
+
+            # Scratch dirs: matched-completed, matched-active, unmatched (foreign state root)
+            (jail / "20261217-multi").mkdir(parents=True)
+            (jail / "20261217-multi" / "apk.bin").write_bytes(b"a" * 2048)
+            (jail / "20261217-active").mkdir(parents=True)
+            (jail / "20261217-active" / "wip.bin").write_bytes(b"w" * 2048)
+            (jail / "foreign-other-root").mkdir(parents=True)
+            (jail / "foreign-other-root" / "keep.bin").write_bytes(b"f" * 2048)
+
+            orig_cache_limit = cleanup_run.WORKTREE_CACHE_BYTES
+            orig_run_limit = cleanup_run.OVERSIZED_RUN_BYTES
+            try:
+                cleanup_run.WORKTREE_CACHE_BYTES = 1024
+                cleanup_run.OVERSIZED_RUN_BYTES = 1024 * 1024
+
+                dry = cleanup_run.audit_state_root(state_root, older_than_days=0.0, apply=False, stage7=True, jail_root=jail)
+                attn_by_name = {a["run"]: a for a in dry["attention_runs"]}
+                self.assertIn("20261217-multi", attn_by_name)
+                self.assertIn("20261217-active", attn_by_name)
+                self.assertEqual(
+                    [c["path"] for c in attn_by_name["20261217-active"]["worktree_build_caches"]],
+                    ["_tmp/combo-workspaces/mod1/app/build"],
+                )
+                scratch_by_name = {e["name"]: e for e in dry["scratch_audit"]["entries"]}
+                self.assertEqual(scratch_by_name["20261217-multi"]["linked_stage"], "completed")
+                self.assertTrue(scratch_by_name["20261217-multi"]["eligible_for_gc"])
+                self.assertEqual(scratch_by_name["20261217-active"]["linked_stage"], "stage_4_implementation")
+                self.assertFalse(scratch_by_name["20261217-active"]["eligible_for_gc"])
+                self.assertEqual(scratch_by_name["foreign-other-root"]["linked_stage"], "unmatched")
+                self.assertFalse(scratch_by_name["foreign-other-root"]["eligible_for_gc"])
+
+                applied = cleanup_run.audit_state_root(state_root, older_than_days=0.0, apply=True, stage7=True, jail_root=jail)
+                # Multi-round process docs removed, final delivery report preserved
+                self.assertFalse((done_run / "07-prep-ios.md").exists())
+                self.assertFalse((done_run / "08-fix-android.md").exists())
+                self.assertFalse((done_run / "08r-review-ios.md").exists())
+                self.assertTrue((done_run / "07-final-delivery-report.md").exists())
+                # Worktree build cache reported only, never auto-deleted
+                self.assertTrue((cache_dir / "classes.dex").exists())
+                # Scratch GC deletes only matched completed entry; active & unmatched preserved
+                self.assertFalse((jail / "20261217-multi").exists())
+                self.assertTrue((jail / "20261217-active").exists())
+                self.assertTrue((jail / "foreign-other-root").exists())
+                self.assertEqual(applied["scratch_audit"]["deleted_entries"], 1)
+            finally:
+                cleanup_run.WORKTREE_CACHE_BYTES = orig_cache_limit
+                cleanup_run.OVERSIZED_RUN_BYTES = orig_run_limit
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -883,6 +883,63 @@ class WatcherAndInstallTests(unittest.TestCase):
             rc_fail = preflight_gate.main(["--repos", f"{repo_ok},{repo_bad}"])
             self.assertEqual(rc_fail, 1)
 
+    def test_preflight_gate_language_aware_hash_comments(self) -> None:
+        """Swift `#expect`/directives, Rust attributes, and Markdown headings must not trigger hash-comment false positives."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+            (repo / "init.txt").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+
+            (repo / "AnalyticsTests.swift").write_text(
+                "import Testing\n"
+                "@Test func verifyEvents() {\n"
+                "    #expect(a == 1)\n"
+                "    #expect(b == 2)\n"
+                "    #expect(c == 3)\n"
+                "    #expect(d == 4)\n"
+                "    #expect(e == 5)\n"
+                "    #expect(f == 6)\n"
+                "    #expect(g == 7)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "lib.rs").write_text(
+                "#[cfg(test)]\n"
+                "#[allow(dead_code)]\n"
+                "#[allow(unused_imports)]\n"
+                "#[allow(clippy::all)]\n"
+                "#[derive(Debug)]\n"
+                "#[derive(Clone)]\n"
+                "struct S;\n",
+                encoding="utf-8",
+            )
+            (repo / "NOTES.md").write_text(
+                "# H1\n## H2\n### H3\n## H4\n### H5\n## H6\n",
+                encoding="utf-8",
+            )
+            ok_res = preflight_gate.run_preflight(repo, run_checks=False)
+            self.assertTrue(ok_res["passed"], ok_res)
+            self.assertEqual(ok_res["slop_findings_count"], 0)
+
+            # Python `#` slop comment block and Swift `//` slop comment block must still be caught
+            (repo / "slop.py").write_text(
+                "# slop 1\n# slop 2\n# slop 3\n# slop 4\n# slop 5\n# slop 6\nx = 1\n",
+                encoding="utf-8",
+            )
+            (repo / "Slop.swift").write_text(
+                "// slop 1\n// slop 2\n// slop 3\n// slop 4\n// slop 5\n// slop 6\nlet x = 1\n",
+                encoding="utf-8",
+            )
+            bad_res = preflight_gate.run_preflight(repo, run_checks=False)
+            self.assertFalse(bad_res["passed"])
+            flagged_files = {f["file"] for f in bad_res["slop_findings"] if f["type"] == "long_comment_block"}
+            self.assertEqual(flagged_files, {"slop.py", "Slop.swift"})
+
     def test_dispatch_allows_non_git_workspace_for_design_officer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "non-git-design-dir"

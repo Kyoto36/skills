@@ -29,8 +29,22 @@ DELAY_RE = re.compile(r"(?:\bsetTimeout\s*\(|\bFuture\.delayed\s*\(|\btime\.slee
 DOC_BLOCK_START_RE = re.compile(r"^\s*/\*\*(?!/)")
 PLAIN_BLOCK_START_RE = re.compile(r"^\s*/\*(?!\*)")
 DOC_LINE_RE = re.compile(r"^\s*///")
-INLINE_COMMENT_RE = re.compile(r"^\s*(?://(?!/?/)|#)")
+SLASH_INLINE_COMMENT_RE = re.compile(r"^\s*//(?!/?/)")
+HASH_INLINE_COMMENT_RE = re.compile(r"^\s*#(?!\!)")
 BLOCK_CONT_RE = re.compile(r"^\s*\*")
+
+HASH_COMMENT_EXTENSIONS = {
+    ".py", ".pyi", ".sh", ".bash", ".zsh", ".rb", ".pl", ".r",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".properties",
+    ".mk", ".cmake", ".tf", ".tfvars", ".env",
+}
+HASH_COMMENT_FILENAMES = {
+    "Makefile", "Dockerfile", "CMakeLists.txt", "Gemfile", "Podfile",
+    "Rakefile", "Brewfile", ".gitignore", ".dockerignore",
+}
+NON_CODE_COMMENT_SKIP_EXTENSIONS = {
+    ".md", ".markdown", ".rst", ".txt", ".json", ".jsonl", ".csv", ".tsv", ".svg", ".lock",
+}
 
 TOOLING_EXTENSIONS = {".py", ".sh", ".bash", ".zsh"}
 TOOLING_FILENAMES = {
@@ -72,6 +86,19 @@ def _is_tooling_file(rel_path: str) -> bool:
     return False
 
 
+def _comment_style_for_file(file_path: str) -> str:
+    """Return 'hash', 'slash', 'both', or 'none' so `#expect`/`#if`/`#[test]` are never misclassified as comments."""
+    p = Path(file_path)
+    ext = p.suffix.lower()
+    if ext in NON_CODE_COMMENT_SKIP_EXTENSIONS:
+        return "none"
+    if p.name in HASH_COMMENT_FILENAMES or ext in HASH_COMMENT_EXTENSIONS:
+        return "hash"
+    if ext == ".php":
+        return "both"
+    return "slash"
+
+
 def _scan_added_lines(file_path: str, added_lines: List[Tuple[int, str]]) -> List[Dict[str, Any]]:
     findings: List[Dict[str, Any]] = []
     comment_streak = 0
@@ -79,6 +106,7 @@ def _scan_added_lines(file_path: str, added_lines: List[Tuple[int, str]]) -> Lis
     in_doc_block = False
     in_plain_block = False
     is_test_file = any(tok in file_path.lower() for tok in ("test/", "tests/", "_test.", ".test.", ".spec."))
+    comment_style = _comment_style_for_file(file_path)
 
     def _flush_streak() -> None:
         nonlocal comment_streak
@@ -97,43 +125,51 @@ def _scan_added_lines(file_path: str, added_lines: List[Tuple[int, str]]) -> Lis
         if not is_test_file and DELAY_RE.search(text):
             findings.append({"type": "magic_delay", "file": file_path, "line": lineno, "snippet": text.strip()[:120]})
 
-        if in_doc_block:
-            _flush_streak()
-            if "*/" in text:
-                in_doc_block = False
+        if comment_style == "none":
             continue
 
-        if DOC_BLOCK_START_RE.match(text):
-            _flush_streak()
-            if "*/" not in text[text.find("/**") + 3 :]:
-                in_doc_block = True
-            continue
+        if comment_style in ("slash", "both"):
+            if in_doc_block:
+                _flush_streak()
+                if "*/" in text:
+                    in_doc_block = False
+                continue
 
-        if DOC_LINE_RE.match(text):
-            _flush_streak()
-            continue
+            if DOC_BLOCK_START_RE.match(text):
+                _flush_streak()
+                if "*/" not in text[text.find("/**") + 3 :]:
+                    in_doc_block = True
+                continue
 
-        if PLAIN_BLOCK_START_RE.match(text):
+            if DOC_LINE_RE.match(text):
+                _flush_streak()
+                continue
+
+            if PLAIN_BLOCK_START_RE.match(text):
+                if comment_streak == 0:
+                    comment_start = lineno
+                comment_streak += 1
+                if "*/" not in text[text.find("/*") + 2 :]:
+                    in_plain_block = True
+                continue
+
+            if in_plain_block:
+                if comment_streak == 0:
+                    comment_start = lineno
+                comment_streak += 1
+                if "*/" in text:
+                    in_plain_block = False
+                continue
+
+        is_inline_comment = (
+            (comment_style in ("slash", "both") and bool(SLASH_INLINE_COMMENT_RE.match(text)))
+            or (comment_style in ("hash", "both") and bool(HASH_INLINE_COMMENT_RE.match(text)))
+        )
+        if is_inline_comment:
             if comment_streak == 0:
                 comment_start = lineno
             comment_streak += 1
-            if "*/" not in text[text.find("/*") + 2 :]:
-                in_plain_block = True
-            continue
-
-        if in_plain_block:
-            if comment_streak == 0:
-                comment_start = lineno
-            comment_streak += 1
-            if "*/" in text:
-                in_plain_block = False
-            continue
-
-        if INLINE_COMMENT_RE.match(text):
-            if comment_streak == 0:
-                comment_start = lineno
-            comment_streak += 1
-        elif BLOCK_CONT_RE.match(text):
+        elif comment_style in ("slash", "both") and BLOCK_CONT_RE.match(text):
             # Continuation lines of an existing doc comment hunk in unified=0 diff
             _flush_streak()
         else:

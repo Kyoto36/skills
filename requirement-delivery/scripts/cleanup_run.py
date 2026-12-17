@@ -26,8 +26,11 @@ SKIP_STATE_ROOT_DIRS = {"scripts", "device-locks"}
 TERMINAL_STAGES = {"completed", "aborted"}
 OVERSIZED_THRESHOLD_BYTES = 5 * 1024 * 1024
 OVERSIZED_TMP_DIR_BYTES = 50 * 1024 * 1024
+OVERSIZED_RUN_BYTES = 50 * 1024 * 1024
+WORKTREE_CACHE_BYTES = 100 * 1024 * 1024
 META_BLOAT_THRESHOLD_BYTES = 16 * 1024
-OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg"}
+OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx"}
+WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "oh_modules", "node_modules", "Pods", "target"}
 
 STAGE7_PROCESS_EXACT = {
     "01-delivery-brief.md",
@@ -43,6 +46,8 @@ STAGE7_PROCESS_PATTERNS = [
     re.compile(r"^04(?:r)?-.*\.md$"),
     re.compile(r"^05[a-z]?-.*\.md$"),
     re.compile(r"^06[a-z]?-.*\.md$"),
+    re.compile(r"^07-(?:prep|device|fix|impl|review|edge)-.*\.md$"),
+    re.compile(r"^08(?:r)?-(?:prep|device|fix|impl|review)-.*\.md$"),
 ]
 
 
@@ -157,6 +162,46 @@ def _find_oversized_files(run_dir: Path) -> List[Dict[str, Any]]:
     return found[:10]
 
 
+def _find_worktree_build_caches(run_dir: Path) -> List[Dict[str, Any]]:
+    """Read-only diagnostic: locate >=100 MB build/cache subdirs inside protected worktree containers."""
+    tmp_dir = run_dir / "_tmp"
+    if not tmp_dir.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    for container_name in sorted(PROTECTED_TMP_SUBDIRS):
+        container = tmp_dir / container_name
+        if not container.is_dir() or container.is_symlink():
+            continue
+        base_depth = len(container.parts)
+        for root, dirs, _ in os.walk(container, followlinks=False):
+            root_path = Path(root)
+            rel_depth = len(root_path.parts) - base_depth
+            if rel_depth >= 4:
+                dirs[:] = []
+                continue
+            keep_dirs: List[str] = []
+            for d in sorted(dirs):
+                if d == ".git":
+                    continue
+                dp = root_path / d
+                if dp.is_symlink():
+                    continue
+                if d in WORKTREE_BUILD_CACHE_NAMES:
+                    sz, cnt = _path_size_and_count(dp)
+                    if sz >= WORKTREE_CACHE_BYTES:
+                        found.append({
+                            "path": str(dp.relative_to(run_dir)),
+                            "size_bytes": sz,
+                            "size_mb": round(sz / (1024 * 1024), 2),
+                            "file_count": cnt,
+                        })
+                    continue
+                keep_dirs.append(d)
+            dirs[:] = keep_dirs
+    found.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return found[:10]
+
+
 def _find_oversized_tmp_dirs(run_dir: Path) -> List[Dict[str, Any]]:
     tmp_dir = run_dir / "_tmp"
     if not tmp_dir.is_dir():
@@ -173,6 +218,46 @@ def _find_oversized_tmp_dirs(run_dir: Path) -> List[Dict[str, Any]]:
                 "size_mb": round(sz / (1024 * 1024), 2),
                 "file_count": cnt,
             })
+    found.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return found[:10]
+
+
+def _find_worktree_build_caches(run_dir: Path) -> List[Dict[str, Any]]:
+    """Read-only diagnostic: locate >=100 MB build/cache subdirs inside protected worktree containers."""
+    tmp_dir = run_dir / "_tmp"
+    if not tmp_dir.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    for container_name in sorted(PROTECTED_TMP_SUBDIRS):
+        container = tmp_dir / container_name
+        if not container.is_dir() or container.is_symlink():
+            continue
+        base_depth = len(container.parts)
+        for root, dirs, _ in os.walk(container, followlinks=False):
+            root_path = Path(root)
+            rel_depth = len(root_path.parts) - base_depth
+            if rel_depth >= 4:
+                dirs[:] = []
+                continue
+            keep_dirs: List[str] = []
+            for d in sorted(dirs):
+                if d == ".git":
+                    continue
+                dp = root_path / d
+                if dp.is_symlink():
+                    continue
+                if d in WORKTREE_BUILD_CACHE_NAMES:
+                    sz, cnt = _path_size_and_count(dp)
+                    if sz >= WORKTREE_CACHE_BYTES:
+                        found.append({
+                            "path": str(dp.relative_to(run_dir)),
+                            "size_bytes": sz,
+                            "size_mb": round(sz / (1024 * 1024), 2),
+                            "file_count": cnt,
+                        })
+                    continue
+                keep_dirs.append(d)
+            dirs[:] = keep_dirs
     found.sort(key=lambda x: x["size_bytes"], reverse=True)
     return found[:10]
 
@@ -296,6 +381,14 @@ def cleanup_run_dir(
             except OSError:
                 pass
 
+    worktree_build_caches = _find_worktree_build_caches(run_dir)
+    if worktree_build_caches:
+        total_cache_mb = round(sum(c["size_bytes"] for c in worktree_build_caches) / (1024 * 1024), 2)
+        warnings.append(
+            f"Heavy build caches inside protected worktrees ({total_cache_mb} MB across {len(worktree_build_caches)} dir(s)); "
+            "clean build outputs or run combo_workspace.py cleanup when safe."
+        )
+
     return {
         "event": "cleanup_run",
         "run_dir": str(run_dir),
@@ -315,8 +408,64 @@ def cleanup_run_dir(
         "preserved_worktrees": preserved_worktrees,
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
         "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
+        "worktree_build_caches": worktree_build_caches,
         "warnings": warnings,
         "planned_items": [item["rel_path"] for item in planned[:40]],
+    }
+
+
+def _audit_scratch_jail(
+    jail_root: Path,
+    run_stages: Dict[str, str],
+    *,
+    now: float,
+    min_age_seconds: float,
+    apply: bool,
+) -> Dict[str, Any]:
+    """Audit `/tmp/rd-scratch`; only auto-GC entries matched to terminal runs in this state_root."""
+    entries: List[Dict[str, Any]] = []
+    total_bytes = 0
+    reclaimable_bytes = 0
+    deleted_bytes = 0
+    deleted_entries = 0
+    if jail_root.is_dir():
+        for entry in sorted(jail_root.iterdir()):
+            if entry.name.startswith(".") or not _is_within_jail(entry, jail_root):
+                continue
+            sz, cnt = _path_size_and_count(entry)
+            total_bytes += sz
+            newest = _dir_newest_mtime(entry)
+            age_s = max(0.0, now - newest) if newest else 0.0
+            age_days = round(age_s / 86400.0, 2)
+            linked_stage = run_stages.get(entry.name, "unmatched")
+            eligible = linked_stage in TERMINAL_STAGES and age_s >= min_age_seconds
+            deleted = False
+            if eligible:
+                reclaimable_bytes += sz
+                if apply:
+                    _delete_path(entry)
+                    deleted = True
+                    deleted_bytes += sz
+                    deleted_entries += 1
+            entries.append({
+                "name": entry.name,
+                "path": str(entry),
+                "linked_stage": linked_stage,
+                "size_mb": round(sz / (1024 * 1024), 2),
+                "file_count": cnt,
+                "age_days": age_days,
+                "eligible_for_gc": eligible,
+                "deleted": deleted,
+            })
+    entries.sort(key=lambda x: x["size_mb"], reverse=True)
+    return {
+        "jail_root": str(jail_root),
+        "entry_count": len(entries),
+        "total_size_mb": round(total_bytes / (1024 * 1024), 2),
+        "reclaimable_mb": round(reclaimable_bytes / (1024 * 1024), 2),
+        "deleted_entries": deleted_entries,
+        "deleted_mb": round(deleted_bytes / (1024 * 1024), 2),
+        "entries": entries[:20],
     }
 
 
@@ -329,10 +478,12 @@ def audit_state_root(
     jail_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     state_root = state_root.expanduser().resolve()
+    effective_jail = (jail_root or _scratch_jail_root()).resolve()
     now = time.time()
     min_age_seconds = max(0.0, older_than_days) * 86400.0
 
     runs: List[Dict[str, Any]] = []
+    run_stages: Dict[str, str] = {}
     total_bytes = 0
     total_reclaimable = 0
     total_deleted = 0
@@ -348,13 +499,14 @@ def audit_state_root(
             age_days = round(max(0.0, (now - newest) / 86400.0), 2) if newest else 0.0
             meta, _ = _read_meta(entry)
             stage = str(meta.get("current_stage", "unknown")) if meta else "missing"
+            run_stages[entry.name] = stage
             eligible = stage in TERMINAL_STAGES and (now - newest) >= min_age_seconds
 
             res = cleanup_run_dir(
                 entry,
                 apply=(apply and eligible),
                 stage7=(stage7 and eligible),
-                jail_root=jail_root,
+                jail_root=effective_jail,
             )
             res["run_size_mb"] = round(run_sz / (1024 * 1024), 2)
             res["run_file_count"] = run_cnt
@@ -364,13 +516,17 @@ def audit_state_root(
             if eligible:
                 total_reclaimable += res["reclaimable_bytes"]
                 total_deleted += res["deleted_bytes"]
-            elif (
-                res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES
-                or stage == "missing"
-                or res["preserved_worktrees"]
-                or res["meta_bloated"]
-                or res["oversized_tmp_dirs"]
-            ):
+            needs_attention = (
+                stage == "missing"
+                or bool(res["preserved_worktrees"])
+                or bool(res["meta_bloated"])
+                or bool(res["oversized_tmp_dirs"])
+                or bool(res["oversized_files"])
+                or bool(res["worktree_build_caches"])
+                or (not eligible and res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES)
+                or (stage in TERMINAL_STAGES and run_sz >= OVERSIZED_RUN_BYTES)
+            )
+            if needs_attention:
                 attention_runs.append({
                     "run": entry.name,
                     "meta_stage": stage,
@@ -381,6 +537,7 @@ def audit_state_root(
                     "preserved_worktrees": res["preserved_worktrees"],
                     "oversized_files": res["oversized_files"][:3],
                     "oversized_tmp_dirs": res["oversized_tmp_dirs"][:3],
+                    "worktree_build_caches": res["worktree_build_caches"][:3],
                 })
             runs.append({
                 "run": entry.name,
@@ -395,6 +552,14 @@ def audit_state_root(
                 "warnings": res["warnings"],
             })
 
+    scratch_audit = _audit_scratch_jail(
+        effective_jail,
+        run_stages,
+        now=now,
+        min_age_seconds=min_age_seconds,
+        apply=apply,
+    )
+
     return {
         "event": "cleanup_state_root",
         "state_root": str(state_root),
@@ -404,6 +569,7 @@ def audit_state_root(
         "total_size_mb": round(total_bytes / (1024 * 1024), 2),
         "eligible_reclaimable_mb": round(total_reclaimable / (1024 * 1024), 2),
         "deleted_mb": round(total_deleted / (1024 * 1024), 2),
+        "scratch_audit": scratch_audit,
         "attention_runs": attention_runs,
         "runs": runs,
     }

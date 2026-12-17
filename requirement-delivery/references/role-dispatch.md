@@ -26,6 +26,7 @@
    - 跨端或复杂排查触发稳态切棒接力。
 3. **运行期自动降档（Downgrade）**：核心设计/难点单测已通过，仅剩收尾 Lint、文案微调、补文档或简单回归验证时，主动降至中轻配模型省 Token 提速。
 4. **固定锁死例外**：仅当角色配置了 `"selection_mode": "fixed"` 时严格锁定 `fixed_model` 不升降。
+5. **主引擎额度触顶异构兜底**：若任一引擎触发额度/周限上限或持续服务不可用，主控须将受限角色切往剩余可用家族，同时**保持工造司 ↔ 御史司/督察司跨家族异构交叉**（例如 Codex 额度耗尽时改为 AGY/Gemini 与 Claude 交叉，Gemini 受限时改为 Codex 与 Claude 交叉；严禁降级为同家族自写自审），并在 `meta.json` 留痕切换原因。
 
 ## 3. 固定前缀 Handoff 与「准 · 快 · 省」铁律
 
@@ -43,7 +44,7 @@
 - Workspace / Allowed Paths: <path> | 白名单: <allowed_paths_or_all_isolated> | 禁改: <readonly_deps>
 - Task / Stage / Session: <TaskID/Stage> (<new|relay|resume: id>) | Model: <exact_model (effort)>
 - Target Files & Diff: <路径与行号 / git diff --stat>
-- Verification / Guardrails: <高风险断言、日志重定向 _tmp/*.log、禁 commit、登记 temp_paths>
+- Verification / Guardrails: <高风险断言、日志重定向 _tmp/*.log、禁 commit、仓外临时目录/mktemp 统一建于 /tmp/rd-scratch/<run_id>/ 并登记 temp_paths（严禁散落 /tmp/<随机名>）>
 ```
 
 ## 4. 统一「重周期计次 + 稳态点三段式负向知识接力」熔断线
