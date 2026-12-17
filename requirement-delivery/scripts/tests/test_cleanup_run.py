@@ -100,6 +100,43 @@ class CleanupRunTests(unittest.TestCase):
             flagged = {r["run"] for r in res["attention_runs"]}
             self.assertIn("20261215-no-meta", flagged)
 
+    def test_detects_bloated_meta_and_oversized_tmp_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            active_run = state_root / "20261217-bloated"
+            heavy_dir = active_run / "_tmp" / "stage-d-scratch"
+            heavy_dir.mkdir(parents=True)
+            (heavy_dir / "blob.dat").write_bytes(b"z" * 2048)
+            # Protected worktree subdir must not be flagged as oversized_tmp_dirs
+            wt_dir = active_run / "_tmp" / "combo-workspaces" / "mod1"
+            wt_dir.mkdir(parents=True)
+            (wt_dir / "keep.dat").write_bytes(b"w" * 2048)
+
+            bloated_meta = {
+                "current_stage": "stage_4_implementation",
+                "stage_summary": {"history": "x" * 20000},
+            }
+            (active_run / "meta.json").write_text(json.dumps(bloated_meta), encoding="utf-8")
+
+            orig_dir_limit = cleanup_run.OVERSIZED_TMP_DIR_BYTES
+            try:
+                cleanup_run.OVERSIZED_TMP_DIR_BYTES = 1024
+                single = cleanup_run.cleanup_run_dir(active_run, apply=False)
+                self.assertTrue(single["meta_bloated"])
+                self.assertGreater(single["meta_size_kb"], 16.0)
+                self.assertTrue(any("meta.json bloated" in w for w in single["warnings"]))
+                self.assertEqual([d["path"] for d in single["oversized_tmp_dirs"]], ["_tmp/stage-d-scratch"])
+
+                batch = cleanup_run.audit_state_root(state_root, older_than_days=3.0, apply=False)
+                self.assertEqual(len(batch["attention_runs"]), 1)
+                attn = batch["attention_runs"][0]
+                self.assertEqual(attn["run"], "20261217-bloated")
+                self.assertTrue(attn["meta_bloated"])
+                self.assertEqual(attn["oversized_tmp_dirs"][0]["path"], "_tmp/stage-d-scratch")
+            finally:
+                cleanup_run.OVERSIZED_TMP_DIR_BYTES = orig_dir_limit
+
 
 if __name__ == "__main__":
     unittest.main()

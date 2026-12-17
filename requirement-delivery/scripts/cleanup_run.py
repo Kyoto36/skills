@@ -25,6 +25,8 @@ PROTECTED_TMP_SUBDIRS = {"shards", "combo-workspaces"}
 SKIP_STATE_ROOT_DIRS = {"scripts", "device-locks"}
 TERMINAL_STAGES = {"completed", "aborted"}
 OVERSIZED_THRESHOLD_BYTES = 5 * 1024 * 1024
+OVERSIZED_TMP_DIR_BYTES = 50 * 1024 * 1024
+META_BLOAT_THRESHOLD_BYTES = 16 * 1024
 OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg"}
 
 STAGE7_PROCESS_EXACT = {
@@ -155,6 +157,26 @@ def _find_oversized_files(run_dir: Path) -> List[Dict[str, Any]]:
     return found[:10]
 
 
+def _find_oversized_tmp_dirs(run_dir: Path) -> List[Dict[str, Any]]:
+    tmp_dir = run_dir / "_tmp"
+    if not tmp_dir.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    for entry in sorted(tmp_dir.iterdir()):
+        if not entry.is_dir() or entry.is_symlink() or entry.name in PROTECTED_TMP_SUBDIRS:
+            continue
+        sz, cnt = _path_size_and_count(entry)
+        if sz >= OVERSIZED_TMP_DIR_BYTES:
+            found.append({
+                "path": str(entry.relative_to(run_dir)),
+                "size_bytes": sz,
+                "size_mb": round(sz / (1024 * 1024), 2),
+                "file_count": cnt,
+            })
+    found.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return found[:10]
+
+
 def _delete_path(path: Path) -> None:
     if path.is_symlink() or path.is_file():
         path.unlink(missing_ok=True)
@@ -173,6 +195,15 @@ def cleanup_run_dir(
     run_dir = run_dir.expanduser().resolve()
     effective_jail = (jail_root or _scratch_jail_root()).resolve()
     meta, meta_err = _read_meta(run_dir)
+    meta_file = run_dir / "meta.json"
+    meta_size_bytes = 0
+    if meta_file.is_file():
+        try:
+            meta_size_bytes = meta_file.stat().st_size
+        except OSError:
+            meta_size_bytes = 0
+    meta_size_kb = round(meta_size_bytes / 1024.0, 2)
+    meta_bloated = meta_size_bytes > META_BLOAT_THRESHOLD_BYTES
     stage = str(meta.get("current_stage", "unknown")) if meta else "missing"
 
     warnings: List[str] = []
@@ -180,6 +211,11 @@ def cleanup_run_dir(
         warnings.append(meta_err)
     elif meta is None:
         warnings.append("meta.json missing; lifecycle stage unknown.")
+    if meta_bloated:
+        warnings.append(
+            f"meta.json bloated ({meta_size_kb} KB > {META_BLOAT_THRESHOLD_BYTES // 1024} KB); "
+            "fold completed phase details into phase-history/<phase>.json to prevent orchestrator token burn."
+        )
 
     planned: List[Dict[str, Any]] = []
     preserved_worktrees: List[str] = []
@@ -264,6 +300,9 @@ def cleanup_run_dir(
         "event": "cleanup_run",
         "run_dir": str(run_dir),
         "meta_stage": stage,
+        "meta_size_bytes": meta_size_bytes,
+        "meta_size_kb": meta_size_kb,
+        "meta_bloated": meta_bloated,
         "apply": apply,
         "stage7": stage7,
         "planned_count": len(planned),
@@ -275,6 +314,7 @@ def cleanup_run_dir(
         "deleted_mb": round(deleted_bytes / (1024 * 1024), 2),
         "preserved_worktrees": preserved_worktrees,
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
+        "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
         "warnings": warnings,
         "planned_items": [item["rel_path"] for item in planned[:40]],
     }
@@ -324,18 +364,29 @@ def audit_state_root(
             if eligible:
                 total_reclaimable += res["reclaimable_bytes"]
                 total_deleted += res["deleted_bytes"]
-            elif res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES or stage == "missing" or res["preserved_worktrees"]:
+            elif (
+                res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES
+                or stage == "missing"
+                or res["preserved_worktrees"]
+                or res["meta_bloated"]
+                or res["oversized_tmp_dirs"]
+            ):
                 attention_runs.append({
                     "run": entry.name,
                     "meta_stage": stage,
+                    "meta_size_kb": res["meta_size_kb"],
+                    "meta_bloated": res["meta_bloated"],
                     "run_size_mb": res["run_size_mb"],
                     "tmp_reclaimable_mb": res["reclaimable_mb"],
                     "preserved_worktrees": res["preserved_worktrees"],
                     "oversized_files": res["oversized_files"][:3],
+                    "oversized_tmp_dirs": res["oversized_tmp_dirs"][:3],
                 })
             runs.append({
                 "run": entry.name,
                 "meta_stage": stage,
+                "meta_size_kb": res["meta_size_kb"],
+                "meta_bloated": res["meta_bloated"],
                 "age_days": age_days,
                 "run_size_mb": res["run_size_mb"],
                 "reclaimable_mb": res["reclaimable_mb"],

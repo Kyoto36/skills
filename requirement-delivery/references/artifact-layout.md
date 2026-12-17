@@ -128,4 +128,5 @@
 
 - `orchestration`：跨会话编排宿主使用。`orca_item_number` 关联主交付事项；`active_chat_id` 作为当前唯一写者会话租约；`handed_off_from_chat_id` 记录上一棒会话 ID。
 - `paused_reason` & `stage_summary`：在 Gate 暂停或换会话接力前写入精简已完成项、已确认决策、待确认项与下一步动作，确保新会话无需通读全部历史报告即可精准恢复。
+- **`meta.json` 轻量指针红线（防主控唤醒反复烧 Token）**：`meta.json` 目标保持 **`< 12 KB`**（`cleanup_run.py` 超过 `16 KB` 自动告警）。多 Phase 交付在每完成 1 个 Phase 切棒前，将已完成 Phase 的历史 `role_sessions`、中间日志与过程检查路径折叠归档至 `<run_dir>/phase-history/<phase>.json`，`meta.json` 仅保留当前活跃 Phase 索引与 1 行归档指针，严禁把数十条过程检查记录永久内联在 `meta.json` 中。
 - `role_sessions` 中 `binding_type = "prompt_role"` 的 `session_ref` 仅在原宿主会话内有效；跨会话接力若需继续调用该角色，直接新开子代理并注入固定前缀 + `stage_summary`，不尝试跨会话 `send_message`。
