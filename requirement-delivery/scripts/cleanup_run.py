@@ -30,6 +30,9 @@ OVERSIZED_TMP_DIR_BYTES = 50 * 1024 * 1024
 OVERSIZED_RUN_BYTES = 50 * 1024 * 1024
 WORKTREE_CACHE_BYTES = 100 * 1024 * 1024
 META_BLOAT_THRESHOLD_BYTES = 16 * 1024
+ACTIVE_SCRATCH_ALERT_BYTES = 500 * 1024 * 1024
+ORPHAN_SCRATCH_ALERT_BYTES = 50 * 1024 * 1024
+HEAVY_SCRATCH_PRUNE_BYTES = 100 * 1024 * 1024
 OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx"}
 WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "oh_modules", "node_modules", "Pods", "target"}
 # Pure local compiler/build outputs safe to purge on demand via `--clean-build-caches`
@@ -53,6 +56,7 @@ STAGE7_PROCESS_PATTERNS = [
     re.compile(r"^06[a-z]?-.*\.md$"),
     re.compile(r"^07-(?:prep|device|fix|impl|review|edge)-.*\.md$"),
     re.compile(r"^08(?:r)?-(?:prep|device|fix|impl|review)-.*\.md$"),
+    re.compile(r"^(?:audit-[^/]+|[^/]+-audit|[^/]+-pre|[^/]+[.-]snap|readonly)\.json$"),
 ]
 
 
@@ -136,6 +140,120 @@ def _read_meta(run_dir: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         return data, None
     except Exception as exc:
         return None, f"meta_read_error: {exc}"
+
+
+def _inspect_meta_stage(meta: Optional[Dict[str, Any]]) -> Tuple[str, bool, Optional[str]]:
+    """Return (stage, schema_drift, drift_warning). Never promotes non-canonical status to terminal for GC."""
+    if meta is None:
+        return "missing", False, None
+    raw_current = meta.get("current_stage")
+    if isinstance(raw_current, str) and raw_current.strip():
+        return raw_current.strip(), False, None
+    alt_parts: List[str] = []
+    if meta.get("stage") is not None:
+        alt_parts.append(f"stage={meta.get('stage')!r}")
+    if meta.get("status") is not None:
+        alt_parts.append(f"status={meta.get('status')!r}")
+    if alt_parts:
+        hint = ", ".join(alt_parts)
+        return (
+            "unknown",
+            True,
+            f"meta.json schema drift: missing canonical 'current_stage' (found {hint}); normalize to 'current_stage' so lifecycle GC works reliably.",
+        )
+    return (
+        "unknown",
+        True,
+        "meta.json schema drift: missing canonical 'current_stage' field.",
+    )
+
+
+def _find_meta_top_keys(meta: Optional[Dict[str, Any]], limit: int = 3) -> List[Dict[str, Any]]:
+    """Locate the heaviest top-level keys (drilling into dict children > 2 KB) inside a bloated meta.json."""
+    if not isinstance(meta, dict):
+        return []
+    entries: List[Tuple[int, str]] = []
+    for k, v in meta.items():
+        raw_len = len(json.dumps(v, ensure_ascii=False).encode("utf-8"))
+        if isinstance(v, dict) and raw_len >= 2048:
+            for sk, sv in v.items():
+                sub_len = len(json.dumps(sv, ensure_ascii=False).encode("utf-8"))
+                entries.append((sub_len, f"{k}.{sk}"))
+        else:
+            entries.append((raw_len, str(k)))
+    entries.sort(key=lambda x: x[0], reverse=True)
+    return [
+        {"key": key, "size_kb": round(sz / 1024.0, 2)}
+        for sz, key in entries[:limit]
+        if sz >= 1024
+    ]
+
+
+def _inspect_run_scratch_entries(
+    run_id: str,
+    jail_root: Path,
+    registered_temp_paths: List[str],
+    *,
+    now: float,
+) -> List[Dict[str, Any]]:
+    """List direct children under `/tmp/rd-scratch/<run_id>/` with size, age, and registration state."""
+    run_scratch = jail_root / run_id
+    if not run_scratch.is_dir() or run_scratch.is_symlink() or not _is_within_jail(run_scratch, jail_root):
+        return []
+    reg_resolved: List[Path] = []
+    for raw in registered_temp_paths:
+        if isinstance(raw, str) and raw.strip():
+            try:
+                reg_resolved.append(Path(raw).expanduser().resolve())
+            except OSError:
+                pass
+    items: List[Dict[str, Any]] = []
+    for child in sorted(run_scratch.iterdir()):
+        if child.name.startswith(".") or not _is_within_jail(child, jail_root):
+            continue
+        sz, cnt = _path_size_and_count(child)
+        newest = _dir_newest_mtime(child)
+        age_hours = round(max(0.0, (now - newest) / 3600.0), 2) if newest else 0.0
+        try:
+            child_res = child.resolve()
+        except OSError:
+            child_res = child
+        registered = any(
+            child_res == rp or str(child_res).startswith(str(rp) + os.sep)
+            for rp in reg_resolved
+        )
+        items.append({
+            "name": child.name,
+            "path": str(child),
+            "size_bytes": sz,
+            "size_mb": round(sz / (1024 * 1024), 2),
+            "file_count": cnt,
+            "newest_mtime": newest,
+            "age_hours": age_hours,
+            "registered_in_meta": registered,
+        })
+    return items
+
+
+def _plan_scratch_prune(
+    entries: List[Dict[str, Any]],
+    *,
+    keep_latest: int,
+    min_age_hours: float,
+    heavy_threshold_bytes: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Select superseded heavy build-copy entries under `/tmp/rd-scratch/<run_id>/` to prune safely.
+
+    Only considers entries >= `heavy_threshold_bytes` (so lightweight logs/QA evidence stay untouched),
+    always preserves at least `max(1, keep_latest)` most recently modified heavy entries, and skips
+    any entry modified within `min_age_hours`.
+    """
+    keep = max(1, keep_latest)
+    threshold = HEAVY_SCRATCH_PRUNE_BYTES if heavy_threshold_bytes is None else max(0, heavy_threshold_bytes)
+    heavy = [e for e in entries if e["size_bytes"] >= threshold]
+    heavy.sort(key=lambda e: e["newest_mtime"], reverse=True)
+    candidates = heavy[keep:]
+    return [e for e in candidates if e["age_hours"] >= max(0.0, min_age_hours)]
 
 
 def _is_stage7_process_file(name: str) -> bool:
@@ -282,10 +400,13 @@ def cleanup_run_dir(
     force: bool = False,
     clean_build_caches: bool = False,
     only_build_caches: bool = False,
+    prune_scratch_keep: Optional[int] = None,
+    prune_scratch_min_age_hours: float = 1.0,
     jail_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     run_dir = run_dir.expanduser().resolve()
     effective_jail = (jail_root or _scratch_jail_root()).resolve()
+    now = time.time()
     meta, meta_err = _read_meta(run_dir)
     meta_file = run_dir / "meta.json"
     meta_size_bytes = 0
@@ -296,21 +417,32 @@ def cleanup_run_dir(
             meta_size_bytes = 0
     meta_size_kb = round(meta_size_bytes / 1024.0, 2)
     meta_bloated = meta_size_bytes > META_BLOAT_THRESHOLD_BYTES
-    stage = str(meta.get("current_stage", "unknown")) if meta else "missing"
+    meta_top_keys = _find_meta_top_keys(meta) if meta_bloated else []
+    stage, meta_schema_drift, drift_warning = _inspect_meta_stage(meta)
 
     warnings: List[str] = []
     if meta_err:
         warnings.append(meta_err)
     elif meta is None:
         warnings.append("meta.json missing; lifecycle stage unknown.")
+    elif drift_warning:
+        warnings.append(drift_warning)
     if meta_bloated:
+        top_hint = ", ".join(f"{x['key']}={x['size_kb']}KB" for x in meta_top_keys)
         warnings.append(
-            f"meta.json bloated ({meta_size_kb} KB > {META_BLOAT_THRESHOLD_BYTES // 1024} KB); "
-            "fold completed phase details into phase-history/<phase>.json to prevent orchestrator token burn."
+            f"meta.json bloated ({meta_size_kb} KB > {META_BLOAT_THRESHOLD_BYTES // 1024} KB"
+            + (f"; heaviest: {top_hint}" if top_hint else "")
+            + "); fold completed phase details into phase-history/<phase>.json to prevent orchestrator token burn."
         )
 
     planned: List[Dict[str, Any]] = []
     preserved_worktrees: List[str] = []
+    registered_tps = meta.get("temp_paths", []) if (meta and isinstance(meta.get("temp_paths"), list)) else []
+    maintenance_only = only_build_caches or (
+        stage not in TERMINAL_STAGES
+        and not force
+        and (prune_scratch_keep is not None or clean_build_caches)
+    )
 
     # 1. Inspect `_tmp/` (never touch non-empty shards/combo-workspaces)
     tmp_dir = run_dir / "_tmp"
@@ -323,7 +455,7 @@ def cleanup_run_dir(
                         f"Preserved non-empty {entry.relative_to(run_dir)} (run combo_workspace.py cleanup or git worktree remove first)."
                     )
                     continue
-            if only_build_caches:
+            if maintenance_only:
                 continue
             sz, cnt = _path_size_and_count(entry)
             planned.append({
@@ -335,8 +467,8 @@ def cleanup_run_dir(
             })
 
     # 2. Inspect Layer-2 `meta.json.temp_paths` (strictly jailed to /tmp/rd-scratch/)
-    if not only_build_caches and meta and isinstance(meta.get("temp_paths"), list):
-        for raw_tp in meta["temp_paths"]:
+    if not maintenance_only and registered_tps:
+        for raw_tp in registered_tps:
             if not isinstance(raw_tp, str) or not raw_tp.strip():
                 continue
             tp = Path(raw_tp)
@@ -353,8 +485,39 @@ def cleanup_run_dir(
                     "file_count": cnt,
                 })
 
+    # 2b. Inspect `/tmp/rd-scratch/<run_id>/` for unregistered heavy orphans & opt-in superseded build-copy pruning
+    scratch_entries = _inspect_run_scratch_entries(run_dir.name, effective_jail, registered_tps, now=now)
+    unregistered_heavy = [
+        e for e in scratch_entries
+        if not e["registered_in_meta"] and e["size_bytes"] >= ORPHAN_SCRATCH_ALERT_BYTES
+    ]
+    if unregistered_heavy:
+        orphan_summary = ", ".join(f"{e['name']}({e['size_mb']}MB)" for e in sorted(unregistered_heavy, key=lambda x: x["size_bytes"], reverse=True)[:5])
+        warnings.append(
+            f"Unregistered heavy scratch entries under {effective_jail / run_dir.name}: {orphan_summary}; "
+            "register in meta.json.temp_paths or prune superseded copies with --prune-scratch-keep 1 --apply."
+        )
+    if prune_scratch_keep is not None:
+        planned_paths = {item["path"] for item in planned}
+        for item in _plan_scratch_prune(
+            scratch_entries,
+            keep_latest=prune_scratch_keep,
+            min_age_hours=prune_scratch_min_age_hours,
+        ):
+            resolved_p = str(Path(item["path"]).resolve())
+            if resolved_p in planned_paths:
+                continue
+            planned_paths.add(resolved_p)
+            planned.append({
+                "layer": "pruned_scratch",
+                "path": resolved_p,
+                "rel_path": item["path"],
+                "size_bytes": item["size_bytes"],
+                "file_count": item["file_count"],
+            })
+
     # 3. Inspect Layer-3 process docs/traces when `--stage7` is requested
-    if stage7 and not only_build_caches:
+    if stage7 and not maintenance_only:
         if stage not in TERMINAL_STAGES and not force:
             warnings.append(
                 f"Skipped --stage7 process-doc cleanup because current_stage={stage!r} (expected completed/aborted or --force)."
@@ -420,12 +583,15 @@ def cleanup_run_dir(
         "event": "cleanup_run",
         "run_dir": str(run_dir),
         "meta_stage": stage,
+        "meta_schema_drift": meta_schema_drift,
         "meta_size_bytes": meta_size_bytes,
         "meta_size_kb": meta_size_kb,
         "meta_bloated": meta_bloated,
+        "meta_top_keys": meta_top_keys,
         "apply": apply,
         "stage7": stage7,
         "clean_build_caches": clean_build_caches,
+        "prune_scratch_keep": prune_scratch_keep,
         "planned_count": len(planned),
         "reclaimable_bytes": reclaimable_bytes,
         "reclaimable_mb": round(reclaimable_bytes / (1024 * 1024), 2),
@@ -445,17 +611,22 @@ def cleanup_run_dir(
 def _audit_scratch_jail(
     jail_root: Path,
     run_stages: Dict[str, str],
+    run_temp_paths: Dict[str, List[str]],
     *,
     now: float,
     min_age_seconds: float,
     apply: bool,
+    prune_scratch_keep: Optional[int] = None,
+    prune_scratch_min_age_hours: float = 1.0,
 ) -> Dict[str, Any]:
-    """Audit `/tmp/rd-scratch`; only auto-GC entries matched to terminal runs in this state_root."""
+    """Audit `/tmp/rd-scratch`; auto-GC terminal runs and optionally prune superseded heavy copies in active runs."""
     entries: List[Dict[str, Any]] = []
+    oversized_active_runs: List[Dict[str, Any]] = []
     total_bytes = 0
     reclaimable_bytes = 0
     deleted_bytes = 0
     deleted_entries = 0
+    pruned_items: List[str] = []
     if jail_root.is_dir():
         for entry in sorted(jail_root.iterdir()):
             if entry.name.startswith(".") or not _is_within_jail(entry, jail_root):
@@ -468,6 +639,8 @@ def _audit_scratch_jail(
             linked_stage = run_stages.get(entry.name, "unmatched")
             eligible = linked_stage in TERMINAL_STAGES and age_s >= min_age_seconds
             deleted = False
+            heavy_subdirs: List[Dict[str, Any]] = []
+            prunable_subdirs: List[Dict[str, Any]] = []
             if eligible:
                 reclaimable_bytes += sz
                 if apply:
@@ -475,7 +648,48 @@ def _audit_scratch_jail(
                     deleted = True
                     deleted_bytes += sz
                     deleted_entries += 1
-            entries.append({
+            elif entry.is_dir() and not entry.is_symlink() and linked_stage != "unmatched":
+                children = _inspect_run_scratch_entries(
+                    entry.name,
+                    jail_root,
+                    run_temp_paths.get(entry.name, []),
+                    now=now,
+                )
+                if prune_scratch_keep is not None:
+                    prunable_subdirs = _plan_scratch_prune(
+                        children,
+                        keep_latest=prune_scratch_keep,
+                        min_age_hours=prune_scratch_min_age_hours,
+                    )
+                    for cand in prunable_subdirs:
+                        reclaimable_bytes += cand["size_bytes"]
+                        if apply:
+                            target = Path(cand["path"])
+                            if target.exists() or target.is_symlink():
+                                _delete_path(target)
+                                deleted_bytes += cand["size_bytes"]
+                                deleted_entries += 1
+                                pruned_items.append(f"{entry.name}/{cand['name']}")
+                if sz >= ACTIVE_SCRATCH_ALERT_BYTES:
+                    heavy_subdirs = [
+                        {
+                            "name": c["name"],
+                            "size_mb": c["size_mb"],
+                            "file_count": c["file_count"],
+                            "age_hours": c["age_hours"],
+                            "registered_in_meta": c["registered_in_meta"],
+                        }
+                        for c in sorted(children, key=lambda x: x["size_bytes"], reverse=True)[:5]
+                    ]
+                    oversized_active_runs.append({
+                        "name": entry.name,
+                        "linked_stage": linked_stage,
+                        "size_mb": round(sz / (1024 * 1024), 2),
+                        "heavy_subdirs": heavy_subdirs,
+                        "prunable_count": len(prunable_subdirs),
+                        "prunable_mb": round(sum(c["size_bytes"] for c in prunable_subdirs) / (1024 * 1024), 2),
+                    })
+            rec: Dict[str, Any] = {
                 "name": entry.name,
                 "path": str(entry),
                 "linked_stage": linked_stage,
@@ -484,7 +698,10 @@ def _audit_scratch_jail(
                 "age_days": age_days,
                 "eligible_for_gc": eligible,
                 "deleted": deleted,
-            })
+            }
+            if heavy_subdirs:
+                rec["heavy_subdirs"] = heavy_subdirs
+            entries.append(rec)
     entries.sort(key=lambda x: x["size_mb"], reverse=True)
     return {
         "jail_root": str(jail_root),
@@ -493,6 +710,9 @@ def _audit_scratch_jail(
         "reclaimable_mb": round(reclaimable_bytes / (1024 * 1024), 2),
         "deleted_entries": deleted_entries,
         "deleted_mb": round(deleted_bytes / (1024 * 1024), 2),
+        "prune_scratch_keep": prune_scratch_keep,
+        "pruned_items": pruned_items,
+        "oversized_active_runs": oversized_active_runs,
         "entries": entries[:20],
     }
 
@@ -504,6 +724,8 @@ def audit_state_root(
     apply: bool = False,
     stage7: bool = False,
     clean_build_caches: bool = False,
+    prune_scratch_keep: Optional[int] = None,
+    prune_scratch_min_age_hours: float = 1.0,
     jail_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     state_root = state_root.expanduser().resolve()
@@ -513,6 +735,7 @@ def audit_state_root(
 
     runs: List[Dict[str, Any]] = []
     run_stages: Dict[str, str] = {}
+    run_temp_paths: Dict[str, List[str]] = {}
     total_bytes = 0
     total_reclaimable = 0
     total_deleted = 0
@@ -527,8 +750,13 @@ def audit_state_root(
             newest = _dir_newest_mtime(entry)
             age_days = round(max(0.0, (now - newest) / 86400.0), 2) if newest else 0.0
             meta, _ = _read_meta(entry)
-            stage = str(meta.get("current_stage", "unknown")) if meta else "missing"
+            stage, meta_schema_drift, _ = _inspect_meta_stage(meta)
             run_stages[entry.name] = stage
+            run_temp_paths[entry.name] = (
+                meta.get("temp_paths", [])
+                if (meta and isinstance(meta.get("temp_paths"), list))
+                else []
+            )
             eligible = stage in TERMINAL_STAGES and (now - newest) >= min_age_seconds
 
             only_caches_for_run = bool(clean_build_caches and not eligible)
@@ -550,6 +778,7 @@ def audit_state_root(
                 total_deleted += res["deleted_bytes"]
             needs_attention = (
                 stage == "missing"
+                or meta_schema_drift
                 or bool(res["preserved_worktrees"])
                 or bool(res["meta_bloated"])
                 or bool(res["oversized_tmp_dirs"])
@@ -562,8 +791,10 @@ def audit_state_root(
                 attention_runs.append({
                     "run": entry.name,
                     "meta_stage": stage,
+                    "meta_schema_drift": meta_schema_drift,
                     "meta_size_kb": res["meta_size_kb"],
                     "meta_bloated": res["meta_bloated"],
+                    "meta_top_keys": res["meta_top_keys"],
                     "run_size_mb": res["run_size_mb"],
                     "tmp_reclaimable_mb": res["reclaimable_mb"],
                     "preserved_worktrees": res["preserved_worktrees"],
@@ -574,6 +805,7 @@ def audit_state_root(
             runs.append({
                 "run": entry.name,
                 "meta_stage": stage,
+                "meta_schema_drift": meta_schema_drift,
                 "meta_size_kb": res["meta_size_kb"],
                 "meta_bloated": res["meta_bloated"],
                 "age_days": age_days,
@@ -587,9 +819,12 @@ def audit_state_root(
     scratch_audit = _audit_scratch_jail(
         effective_jail,
         run_stages,
+        run_temp_paths,
         now=now,
         min_age_seconds=min_age_seconds,
         apply=apply,
+        prune_scratch_keep=prune_scratch_keep,
+        prune_scratch_min_age_hours=prune_scratch_min_age_hours,
     )
 
     return {
@@ -597,6 +832,7 @@ def audit_state_root(
         "state_root": str(state_root),
         "apply": apply,
         "clean_build_caches": clean_build_caches,
+        "prune_scratch_keep": prune_scratch_keep,
         "older_than_days": older_than_days,
         "run_count": len(runs),
         "total_size_mb": round(total_bytes / (1024 * 1024), 2),
@@ -618,6 +854,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--apply", action="store_true", help="Actually delete planned files (default: dry-run).")
     parser.add_argument("--stage7", action="store_true", help="Also remove Layer-3 process docs/traces/logs for terminal runs.")
     parser.add_argument("--clean-build-caches", action="store_true", help="Opt-in: also remove regenerable untracked compiler caches (build/.gradle/.dart_tool/DerivedData/target) inside protected worktrees.")
+    parser.add_argument("--prune-scratch-keep", type=int, default=None, help="Opt-in: under /tmp/rd-scratch/<run_id>/, keep the N most recently modified heavy build-copy entries (>=100MB, min 1) and prune older superseded copies.")
+    parser.add_argument("--prune-scratch-min-age-hours", type=float, default=1.0, help="Minimum age in hours before a superseded heavy scratch copy can be pruned (default: 1.0).")
     parser.add_argument("--force", action="store_true", help="Allow --stage7 even when meta.json is missing/non-terminal (single --run-dir only).")
     parser.add_argument("--older-than-days", type=float, default=3.0, help="Batch GC age threshold in days (default: 3.0).")
     args = parser.parse_args(argv)
@@ -629,6 +867,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             stage7=args.stage7,
             force=args.force,
             clean_build_caches=args.clean_build_caches,
+            prune_scratch_keep=args.prune_scratch_keep,
+            prune_scratch_min_age_hours=args.prune_scratch_min_age_hours,
         )
     else:
         res = audit_state_root(
@@ -637,6 +877,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             apply=args.apply,
             stage7=args.stage7,
             clean_build_caches=args.clean_build_caches,
+            prune_scratch_keep=args.prune_scratch_keep,
+            prune_scratch_min_age_hours=args.prune_scratch_min_age_hours,
         )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

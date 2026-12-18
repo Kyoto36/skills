@@ -287,6 +287,141 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue((done_run / "evidence" / "kept.pftrace").exists())
             self.assertTrue((done_run / "01-requirement-spec.md").exists())
 
+    def test_schema_drift_top_keys_root_audit_json_and_active_scratch_prune(self) -> None:
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            jail = root / "rd-scratch"
+
+            # 1. Run with meta schema drift (uses stage/status instead of current_stage)
+            drift_run = state_root / "20261218-drift"
+            (drift_run / "_tmp").mkdir(parents=True)
+            (drift_run / "_tmp" / "keep.snap.json").write_text("{}", encoding="utf-8")
+            (drift_run / "meta.json").write_text(
+                json.dumps({"stage": 1, "status": "completed"}),
+                encoding="utf-8",
+            )
+
+            # 2. Completed run with leaked root audit/snap json files
+            done_run = state_root / "20261218-root-json"
+            done_run.mkdir(parents=True)
+            (done_run / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+            (done_run / "api-audit.json").write_text("{}", encoding="utf-8")
+            (done_run / "audit-a.json").write_text("{}", encoding="utf-8")
+            (done_run / "backend-pre.json").write_text("{}", encoding="utf-8")
+            (done_run / "readonly.json").write_text("{}", encoding="utf-8")
+            (done_run / "stage1.snap.json").write_text("{}", encoding="utf-8")
+            (done_run / "07-zentao.json").write_text("{\"id\": 1}", encoding="utf-8")
+
+            # 3. Active bloated run with 3 heavy scratch copies (1 unregistered) + 1 lightweight QA dir
+            active_run = state_root / "20261214-epic"
+            (active_run / "_tmp").mkdir(parents=True)
+            (active_run / "_tmp" / "active.spec.txt").write_text("live", encoding="utf-8")
+            scratch_root = jail / "20261214-epic"
+            old_unreg = scratch_root / "build-e1"
+            old_reg = scratch_root / "build-e2"
+            latest_reg = scratch_root / "build-e3"
+            qa_light = scratch_root / "qa-logs"
+            for d in (old_unreg, old_reg, latest_reg, qa_light):
+                d.mkdir(parents=True)
+            (old_unreg / "blob.bin").write_bytes(b"1" * 4096)
+            (old_reg / "blob.bin").write_bytes(b"2" * 4096)
+            (latest_reg / "blob.bin").write_bytes(b"3" * 4096)
+            (qa_light / "note.txt").write_text("small", encoding="utf-8")
+
+            now = time.time()
+            os.utime(old_unreg / "blob.bin", (now - 10 * 3600, now - 10 * 3600))
+            os.utime(old_unreg, (now - 10 * 3600, now - 10 * 3600))
+            os.utime(old_reg / "blob.bin", (now - 5 * 3600, now - 5 * 3600))
+            os.utime(old_reg, (now - 5 * 3600, now - 5 * 3600))
+            os.utime(latest_reg / "blob.bin", (now - 1200, now - 1200))
+            os.utime(latest_reg, (now - 1200, now - 1200))
+            os.utime(qa_light / "note.txt", (now - 24 * 3600, now - 24 * 3600))
+            os.utime(qa_light, (now - 24 * 3600, now - 24 * 3600))
+
+            (active_run / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": "stage_d_in_progress",
+                    "temp_paths": [str(old_reg), str(latest_reg)],
+                    "stage_summary": {
+                        "stage_d": {"detail": "x" * 18000},
+                        "backend": {"ok": True},
+                    },
+                }),
+                encoding="utf-8",
+            )
+
+            orig_active_alert = cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES
+            orig_orphan_alert = cleanup_run.ORPHAN_SCRATCH_ALERT_BYTES
+            orig_heavy_prune = cleanup_run.HEAVY_SCRATCH_PRUNE_BYTES
+            try:
+                cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES = 2048
+                cleanup_run.ORPHAN_SCRATCH_ALERT_BYTES = 2048
+                cleanup_run.HEAVY_SCRATCH_PRUNE_BYTES = 2048
+
+                # Batch dry-run: flags schema drift (without GC), bloated top key, and oversized active scratch
+                batch_dry = cleanup_run.audit_state_root(
+                    state_root,
+                    older_than_days=0.0,
+                    apply=False,
+                    stage7=True,
+                    prune_scratch_keep=1,
+                    prune_scratch_min_age_hours=1.0,
+                    jail_root=jail,
+                )
+                attn = {a["run"]: a for a in batch_dry["attention_runs"]}
+                self.assertIn("20261218-drift", attn)
+                self.assertTrue(attn["20261218-drift"]["meta_schema_drift"])
+                self.assertEqual(attn["20261218-drift"]["meta_stage"], "unknown")
+                self.assertIn("20261214-epic", attn)
+                self.assertEqual(attn["20261214-epic"]["meta_top_keys"][0]["key"], "stage_summary.stage_d")
+
+                oversized_active = batch_dry["scratch_audit"]["oversized_active_runs"]
+                self.assertEqual(len(oversized_active), 1)
+                self.assertEqual(oversized_active[0]["prunable_count"], 2)
+                by_sub = {s["name"]: s for s in oversized_active[0]["heavy_subdirs"]}
+                self.assertFalse(by_sub["build-e1"]["registered_in_meta"])
+                self.assertTrue(by_sub["build-e2"]["registered_in_meta"])
+
+                # Single active run --prune-scratch-keep 1 --apply: maintenance-only must preserve _tmp/ & latest copy & light QA
+                single_applied = cleanup_run.cleanup_run_dir(
+                    active_run,
+                    apply=True,
+                    prune_scratch_keep=1,
+                    prune_scratch_min_age_hours=1.0,
+                    jail_root=jail,
+                )
+                self.assertTrue(any("Unregistered heavy scratch" in w for w in single_applied["warnings"]))
+                self.assertEqual(single_applied["deleted_entries"], 2)
+                self.assertFalse(old_unreg.exists())
+                self.assertFalse(old_reg.exists())
+                self.assertTrue(latest_reg.exists())
+                self.assertTrue(qa_light.exists())
+                self.assertTrue((active_run / "_tmp" / "active.spec.txt").exists())
+
+                # Batch apply cleans root audit/snap json on completed run, preserves 07-zentao.json & drift run
+                cleanup_run.audit_state_root(
+                    state_root,
+                    older_than_days=0.0,
+                    apply=True,
+                    stage7=True,
+                    jail_root=jail,
+                )
+                self.assertFalse((done_run / "api-audit.json").exists())
+                self.assertFalse((done_run / "audit-a.json").exists())
+                self.assertFalse((done_run / "backend-pre.json").exists())
+                self.assertFalse((done_run / "readonly.json").exists())
+                self.assertFalse((done_run / "stage1.snap.json").exists())
+                self.assertTrue((done_run / "07-zentao.json").exists())
+                self.assertTrue((drift_run / "_tmp" / "keep.snap.json").exists())
+            finally:
+                cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES = orig_active_alert
+                cleanup_run.ORPHAN_SCRATCH_ALERT_BYTES = orig_orphan_alert
+                cleanup_run.HEAVY_SCRATCH_PRUNE_BYTES = orig_heavy_prune
+
 
 if __name__ == "__main__":
     unittest.main()
