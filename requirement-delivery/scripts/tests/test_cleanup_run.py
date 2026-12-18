@@ -191,12 +191,13 @@ class CleanupRunTests(unittest.TestCase):
                 self.assertFalse(scratch_by_name["foreign-other-root"]["eligible_for_gc"])
 
                 applied = cleanup_run.audit_state_root(state_root, older_than_days=0.0, apply=True, stage7=True, jail_root=jail)
-                # Multi-round process docs removed, final delivery report preserved
+                # Multi-round process docs & root trace/log removed, final delivery report preserved
                 self.assertFalse((done_run / "07-prep-ios.md").exists())
                 self.assertFalse((done_run / "08-fix-android.md").exists())
                 self.assertFalse((done_run / "08r-review-ios.md").exists())
+                self.assertFalse((done_run / "dump.pftrace.gz").exists())
                 self.assertTrue((done_run / "07-final-delivery-report.md").exists())
-                # Worktree build cache reported only, never auto-deleted
+                # Worktree build cache reported only, never auto-deleted without --clean-build-caches
                 self.assertTrue((cache_dir / "classes.dex").exists())
                 # Scratch GC deletes only matched completed entry; active & unmatched preserved
                 self.assertFalse((jail / "20261217-multi").exists())
@@ -206,6 +207,85 @@ class CleanupRunTests(unittest.TestCase):
             finally:
                 cleanup_run.WORKTREE_CACHE_BYTES = orig_cache_limit
                 cleanup_run.OVERSIZED_RUN_BYTES = orig_run_limit
+
+    def test_clean_build_caches_purges_untracked_outputs_and_protects_tracked_or_active_tmp(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            active_run = state_root / "20261218-active-wt"
+
+            # Create a real git repo inside protected combo-workspaces
+            wt_repo = active_run / "_tmp" / "combo-workspaces" / "mod1" / "app"
+            wt_repo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=wt_repo, check=True)
+            subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=wt_repo, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=wt_repo, check=True)
+
+            # Tracked source file + tracked build/script.sh (MUST NOT be deleted)
+            (wt_repo / "src.kt").write_text("fun main() {}\n", encoding="utf-8")
+            (wt_repo / "build").mkdir()
+            (wt_repo / "build" / "tracked.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            subprocess.run(["git", "add", "src.kt", "build/tracked.sh"], cwd=wt_repo, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=wt_repo, check=True)
+
+            # Untracked regenerable caches (SHOULD be deleted with --clean-build-caches)
+            gradle_dir = wt_repo / ".gradle"
+            gradle_dir.mkdir()
+            (gradle_dir / "cache.bin").write_bytes(b"g" * 4096)
+            dart_tool = wt_repo / ".dart_tool"
+            dart_tool.mkdir()
+            (dart_tool / "pkg.json").write_bytes(b"d" * 2048)
+
+            # Package cache node_modules (excluded from --clean-build-caches)
+            node_mods = wt_repo / "node_modules"
+            node_mods.mkdir()
+            (node_mods / "lib.js").write_bytes(b"n" * 2048)
+
+            # Active run _tmp spec & root trace MUST stay untouched for non-terminal run
+            (active_run / "_tmp" / "active.spec.txt").write_text("keep", encoding="utf-8")
+            (active_run / "live.pftrace").write_bytes(b"t" * 1024)
+            (active_run / "meta.json").write_text(
+                json.dumps({"current_stage": "stage_d_waiting"}), encoding="utf-8"
+            )
+
+            # Completed run with root .pftrace/.log vs evidence/.pftrace
+            done_run = state_root / "20261213-traces"
+            (done_run / "evidence").mkdir(parents=True)
+            (done_run / "evidence" / "kept.pftrace").write_bytes(b"e" * 1024)
+            (done_run / "08-release.pftrace").write_bytes(b"p" * 4096)
+            (done_run / "07-debug.log").write_text("log", encoding="utf-8")
+            (done_run / "01-requirement-spec.md").write_text("# spec", encoding="utf-8")
+            (done_run / "meta.json").write_text(
+                json.dumps({"current_stage": "completed"}), encoding="utf-8"
+            )
+
+            dry = cleanup_run.audit_state_root(
+                state_root, older_than_days=0.0, apply=False, stage7=True, clean_build_caches=True
+            )
+            self.assertTrue(dry["clean_build_caches"])
+            self.assertGreater(dry["eligible_reclaimable_mb"], 0.0)
+            self.assertTrue((gradle_dir / "cache.bin").exists())
+
+            applied = cleanup_run.audit_state_root(
+                state_root, older_than_days=0.0, apply=True, stage7=True, clean_build_caches=True
+            )
+            self.assertGreater(applied["deleted_mb"], 0.0)
+            # Untracked regenerable caches purged
+            self.assertFalse(gradle_dir.exists())
+            self.assertFalse(dart_tool.exists())
+            # Tracked build/, source, node_modules, and active run _tmp/root files preserved
+            self.assertTrue((wt_repo / "build" / "tracked.sh").exists())
+            self.assertTrue((wt_repo / "src.kt").exists())
+            self.assertTrue((node_mods / "lib.js").exists())
+            self.assertTrue((active_run / "_tmp" / "active.spec.txt").exists())
+            self.assertTrue((active_run / "live.pftrace").exists())
+            # Completed run root .pftrace & .log cleaned; evidence/ & final spec preserved
+            self.assertFalse((done_run / "08-release.pftrace").exists())
+            self.assertFalse((done_run / "07-debug.log").exists())
+            self.assertTrue((done_run / "evidence" / "kept.pftrace").exists())
+            self.assertTrue((done_run / "01-requirement-spec.md").exists())
 
 
 if __name__ == "__main__":

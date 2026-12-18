@@ -11,6 +11,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from .base import BaseCLIAdapter, ProbeResult, run_probe_cmd
 
 
+# Known invalid/retired model IDs that return `unknown model ID` at runtime.
+INVALID_AGY_MODELS = frozenset({"gemini-pro-orchestrator-argon"})
+
+
 def _classify_agy_model(mid: str) -> Tuple[str, Optional[Dict[str, float]]]:
     low = mid.lower()
     if "hydrogen" in low:
@@ -41,6 +45,8 @@ def _parse_agy_models(bin_path: str) -> List[Dict[str, Any]]:
         mid = parts[0].strip()
         label = parts[1].strip() if len(parts) > 1 else mid
         if not mid or " " in mid:
+            continue
+        if mid.lower() in INVALID_AGY_MODELS:
             continue
         tier, pricing = _classify_agy_model(mid)
         entry: Dict[str, Any] = {

@@ -324,6 +324,22 @@ class AdapterCommandTests(unittest.TestCase):
             self.assertIn("OK", msg or "")
             self.assertEqual(usage["cache_read_tokens"], 50)
 
+    def test_agy_filters_invalid_retired_models(self) -> None:
+        from adapters.agy import _parse_agy_models
+
+        fake_out = "\n".join([
+            "Fetching available models...",
+            "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+            "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+            "gemini-pro-orchestrator-argon\tOrchestrator (Argon)",
+        ])
+        with mock.patch("adapters.agy.run_probe_cmd", return_value=(0, fake_out, "")):
+            models = _parse_agy_models("/usr/local/bin/agy")
+        ids = [m["id"] for m in models]
+        self.assertIn("gemini-4-neon-medium", ids)
+        self.assertIn("gemini-pro-orchestrator-neon", ids)
+        self.assertNotIn("gemini-pro-orchestrator-argon", ids)
+
 
 class TaskGraphTests(unittest.TestCase):
     def test_validate_ready_and_cycle_detection(self) -> None:
