@@ -39,6 +39,9 @@ WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "
 # (excludes package caches like node_modules/Pods/oh_modules that may require network re-fetch).
 CLEANABLE_WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "target"}
 STAGE7_PROCESS_SUFFIXES = (".pftrace", ".pftrace.gz", ".log")
+STAGE7_PRESERVE_EXACT = {
+    "06-summary.md",
+}
 
 STAGE7_PROCESS_EXACT = {
     "01-delivery-brief.md",
@@ -146,14 +149,24 @@ def _inspect_meta_stage(meta: Optional[Dict[str, Any]]) -> Tuple[str, bool, Opti
     """Return (stage, schema_drift, drift_warning). Never promotes non-canonical status to terminal for GC."""
     if meta is None:
         return "missing", False, None
+    has_current = "current_stage" in meta
     raw_current = meta.get("current_stage")
     if isinstance(raw_current, str) and raw_current.strip():
         return raw_current.strip(), False, None
     alt_parts: List[str] = []
+    if has_current and raw_current is not None and not isinstance(raw_current, str):
+        alt_parts.append(f"current_stage={raw_current!r}")
     if meta.get("stage") is not None:
         alt_parts.append(f"stage={meta.get('stage')!r}")
     if meta.get("status") is not None:
         alt_parts.append(f"status={meta.get('status')!r}")
+    if has_current and raw_current is not None and not isinstance(raw_current, str):
+        hint = ", ".join(alt_parts)
+        return (
+            "unknown",
+            True,
+            f"meta.json schema drift: non-string 'current_stage' ({hint}); normalize 'current_stage' to canonical string (e.g. 'completed') so lifecycle GC works reliably.",
+        )
     if alt_parts:
         hint = ", ".join(alt_parts)
         return (
@@ -257,6 +270,8 @@ def _plan_scratch_prune(
 
 
 def _is_stage7_process_file(name: str) -> bool:
+    if name in STAGE7_PRESERVE_EXACT:
+        return False
     if name in STAGE7_PROCESS_EXACT:
         return True
     low = name.lower()
@@ -467,15 +482,29 @@ def cleanup_run_dir(
             })
 
     # 2. Inspect Layer-2 `meta.json.temp_paths` (strictly jailed to /tmp/rd-scratch/)
-    if not maintenance_only and registered_tps:
+    out_of_jail_temp_paths: List[Dict[str, Any]] = []
+    if registered_tps:
         for raw_tp in registered_tps:
             if not isinstance(raw_tp, str) or not raw_tp.strip():
                 continue
             tp = Path(raw_tp)
             if not _is_within_jail(tp, effective_jail):
-                warnings.append(f"Skipped temp_path outside {effective_jail}: {raw_tp}")
+                if tp.exists() or tp.is_symlink():
+                    sz, cnt = _path_size_and_count(tp)
+                    sz_mb = round(sz / (1024 * 1024), 2)
+                    out_of_jail_temp_paths.append({
+                        "path": raw_tp,
+                        "size_bytes": sz,
+                        "size_mb": sz_mb,
+                        "file_count": cnt,
+                    })
+                    warnings.append(
+                        f"Skipped temp_path outside {effective_jail} ({sz_mb} MB still on disk; move future scratch under {effective_jail / run_dir.name}): {raw_tp}"
+                    )
+                elif not maintenance_only:
+                    warnings.append(f"Skipped temp_path outside {effective_jail}: {raw_tp}")
                 continue
-            if tp.exists() or tp.is_symlink():
+            if not maintenance_only and (tp.exists() or tp.is_symlink()):
                 sz, cnt = _path_size_and_count(tp)
                 planned.append({
                     "layer": "temp_paths",
@@ -600,6 +629,7 @@ def cleanup_run_dir(
         "deleted_bytes": deleted_bytes,
         "deleted_mb": round(deleted_bytes / (1024 * 1024), 2),
         "preserved_worktrees": preserved_worktrees,
+        "out_of_jail_temp_paths": out_of_jail_temp_paths,
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
         "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
         "worktree_build_caches": worktree_build_caches,
@@ -780,6 +810,7 @@ def audit_state_root(
                 stage == "missing"
                 or meta_schema_drift
                 or bool(res["preserved_worktrees"])
+                or bool(res["out_of_jail_temp_paths"])
                 or bool(res["meta_bloated"])
                 or bool(res["oversized_tmp_dirs"])
                 or bool(res["oversized_files"])
@@ -798,6 +829,7 @@ def audit_state_root(
                     "run_size_mb": res["run_size_mb"],
                     "tmp_reclaimable_mb": res["reclaimable_mb"],
                     "preserved_worktrees": res["preserved_worktrees"],
+                    "out_of_jail_temp_paths": res["out_of_jail_temp_paths"][:5],
                     "oversized_files": res["oversized_files"][:3],
                     "oversized_tmp_dirs": res["oversized_tmp_dirs"][:3],
                     "worktree_build_caches": res["worktree_build_caches"][:3],

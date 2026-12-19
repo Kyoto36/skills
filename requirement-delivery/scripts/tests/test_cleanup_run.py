@@ -422,6 +422,77 @@ class CleanupRunTests(unittest.TestCase):
                 cleanup_run.ORPHAN_SCRATCH_ALERT_BYTES = orig_orphan_alert
                 cleanup_run.HEAVY_SCRATCH_PRUNE_BYTES = orig_heavy_prune
 
+    def test_non_string_stage_out_of_jail_temp_paths_and_06_summary_preserve(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            jail = root / "rd-scratch"
+
+            # 1. Run with integer current_stage=6 + status=completed + existing out-of-jail temp_path
+            outside_build = root / "trial73-ios-build"
+            outside_build.mkdir(parents=True)
+            (outside_build / "App.bin").write_bytes(b"b" * 4096)
+
+            drift_int_run = state_root / "20261218-int-stage"
+            (drift_int_run / "_tmp").mkdir(parents=True)
+            (drift_int_run / "_tmp" / "raw.log").write_text("log", encoding="utf-8")
+            (drift_int_run / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": 6,
+                    "status": "completed",
+                    "temp_paths": [str(outside_build)],
+                }),
+                encoding="utf-8",
+            )
+
+            # 2. Investigation-only completed run whose final deliverable is 06-summary.md
+            inv_run = state_root / "20261219-inv-only"
+            (inv_run / "_tmp").mkdir(parents=True)
+            (inv_run / "_tmp" / "dump.apk").write_bytes(b"a" * 2048)
+            (inv_run / "05-android.md").write_text("# android\n", encoding="utf-8")
+            (inv_run / "06-summary.md").write_text("# final investigation summary\n", encoding="utf-8")
+            (inv_run / "06-requirement-acceptance.md").write_text("# req acc\n", encoding="utf-8")
+            (inv_run / "meta.json").write_text(
+                json.dumps({"current_stage": "completed"}),
+                encoding="utf-8",
+            )
+
+            dry = cleanup_run.audit_state_root(
+                state_root, older_than_days=0.0, apply=False, stage7=True, jail_root=jail
+            )
+            attn = {a["run"]: a for a in dry["attention_runs"]}
+            self.assertIn("20261218-int-stage", attn)
+            self.assertTrue(attn["20261218-int-stage"]["meta_schema_drift"])
+            self.assertEqual(attn["20261218-int-stage"]["meta_stage"], "unknown")
+            self.assertEqual(len(attn["20261218-int-stage"]["out_of_jail_temp_paths"]), 1)
+            self.assertEqual(
+                attn["20261218-int-stage"]["out_of_jail_temp_paths"][0]["path"],
+                str(outside_build),
+            )
+            self.assertEqual(
+                attn["20261218-int-stage"]["out_of_jail_temp_paths"][0]["size_bytes"],
+                4096,
+            )
+
+            run_by_name = {r["run"]: r for r in dry["runs"]}
+            self.assertTrue(
+                any("non-string 'current_stage'" in w for w in run_by_name["20261218-int-stage"]["warnings"])
+            )
+            self.assertTrue(
+                any("still on disk" in w for w in run_by_name["20261218-int-stage"]["warnings"])
+            )
+
+            # Apply: out-of-jail temp_path & int-stage run remain untouched; inv_run cleans _tmp/05/06-req-acc but preserves 06-summary.md
+            cleanup_run.audit_state_root(
+                state_root, older_than_days=0.0, apply=True, stage7=True, jail_root=jail
+            )
+            self.assertTrue((outside_build / "App.bin").exists())
+            self.assertTrue((drift_int_run / "_tmp" / "raw.log").exists())
+            self.assertFalse((inv_run / "_tmp").exists())
+            self.assertFalse((inv_run / "05-android.md").exists())
+            self.assertFalse((inv_run / "06-requirement-acceptance.md").exists())
+            self.assertTrue((inv_run / "06-summary.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
