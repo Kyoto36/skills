@@ -33,12 +33,15 @@ META_BLOAT_THRESHOLD_BYTES = 16 * 1024
 ACTIVE_SCRATCH_ALERT_BYTES = 500 * 1024 * 1024
 ORPHAN_SCRATCH_ALERT_BYTES = 50 * 1024 * 1024
 HEAVY_SCRATCH_PRUNE_BYTES = 100 * 1024 * 1024
+HEAVY_ARTIFACT_PRUNE_BYTES = 50 * 1024 * 1024
 OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx"}
+SCRATCH_ARTIFACT_EXTENSIONS = {".apk", ".ipa", ".hap", ".aab", ".bin", ".dmg", ".zip"}
+SCRATCH_ARTIFACT_SKIP_DIRS = {".git", "build", ".gradle", ".dart_tool", "DerivedData", "node_modules", "Pods", "oh_modules", "target"}
 WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "oh_modules", "node_modules", "Pods", "target"}
 # Pure local compiler/build outputs safe to purge on demand via `--clean-build-caches`
 # (excludes package caches like node_modules/Pods/oh_modules that may require network re-fetch).
 CLEANABLE_WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "target"}
-STAGE7_PROCESS_SUFFIXES = (".pftrace", ".pftrace.gz", ".log")
+STAGE7_PROCESS_SUFFIXES = (".pftrace", ".pftrace.gz", ".log", ".start", ".receipt")
 STAGE7_PRESERVE_EXACT = {
     "06-summary.md",
 }
@@ -53,13 +56,14 @@ STAGE7_PROCESS_EXACT = {
     "design-baseline.json",
 }
 STAGE7_PROCESS_PATTERNS = [
+    re.compile(r"^01[a-z]-.*\.md$"),
     re.compile(r"^02-phase\d+-design\.md$"),
     re.compile(r"^04(?:r)?-.*\.md$"),
     re.compile(r"^05[a-z]?-.*\.md$"),
     re.compile(r"^06[a-z]?-.*\.md$"),
     re.compile(r"^07-(?:prep|device|fix|impl|review|edge)-.*\.md$"),
     re.compile(r"^08(?:r)?-(?:prep|device|fix|impl|review)-.*\.md$"),
-    re.compile(r"^(?:audit-[^/]+|[^/]+-audit|[^/]+-pre|[^/]+[.-]snap|readonly)\.json$"),
+    re.compile(r"^(?:audit-[^/]+|[^/]+-audit|[^/]+-pre|preflight(?:-[^/]+)?|[^/]+-start|[^/]+[.-]snap|readonly)\.json$"),
 ]
 
 
@@ -267,6 +271,126 @@ def _plan_scratch_prune(
     heavy.sort(key=lambda e: e["newest_mtime"], reverse=True)
     candidates = heavy[keep:]
     return [e for e in candidates if e["age_hours"] >= max(0.0, min_age_hours)]
+
+
+def _collect_meta_referenced_files(meta: Optional[Dict[str, Any]]) -> set[Path]:
+    """Collect resolved paths of exact existing files referenced anywhere in `meta.json` (e.g. `evidence.apk`)."""
+    found: set[Path] = set()
+    if not isinstance(meta, dict):
+        return found
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, dict):
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk(v)
+        elif isinstance(obj, str) and "/" in obj and len(obj) < 1024:
+            raw = obj.strip()
+            if not raw or "://" in raw:
+                return
+            try:
+                p = Path(raw).expanduser()
+                if p.is_file():
+                    found.add(p.resolve())
+            except OSError:
+                pass
+
+    _walk(meta)
+    return found
+
+
+def _inspect_run_scratch_artifacts(
+    run_id: str,
+    jail_root: Path,
+    *,
+    skip_dirs: Optional[set[Path]] = None,
+    protected_files: Optional[set[Path]] = None,
+    now: float,
+    min_bytes: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Find heavy candidate binaries (e.g. stacked APKs inside reused build dirs) under `/tmp/rd-scratch/<run_id>/`.
+
+    Walks up to depth 3 while skipping compiler/package cache dirs (`build`/`.gradle`/`Pods`/etc.) so
+    incremental build caches are never scanned or touched.
+    """
+    run_scratch = jail_root / run_id
+    if not run_scratch.is_dir() or run_scratch.is_symlink() or not _is_within_jail(run_scratch, jail_root):
+        return []
+    threshold = HEAVY_ARTIFACT_PRUNE_BYTES if min_bytes is None else max(0, min_bytes)
+    skip_resolved = skip_dirs or set()
+    protected_resolved = protected_files or set()
+    base_depth = len(run_scratch.parts)
+    items: List[Dict[str, Any]] = []
+
+    for root, dirs, files in os.walk(run_scratch, followlinks=False):
+        root_path = Path(root)
+        rel_depth = len(root_path.parts) - base_depth
+        if rel_depth >= 3:
+            dirs[:] = []
+        else:
+            kept: List[str] = []
+            for d in sorted(dirs):
+                if d.startswith(".") or d in SCRATCH_ARTIFACT_SKIP_DIRS:
+                    continue
+                dp = root_path / d
+                if dp.is_symlink():
+                    continue
+                try:
+                    if dp.resolve() in skip_resolved:
+                        continue
+                except OSError:
+                    continue
+                kept.append(d)
+            dirs[:] = kept
+
+        for name in sorted(files):
+            fp = root_path / name
+            if fp.is_symlink() or fp.suffix.lower() not in SCRATCH_ARTIFACT_EXTENSIONS:
+                continue
+            if not _is_within_jail(fp, jail_root):
+                continue
+            try:
+                st = fp.lstat()
+            except OSError:
+                continue
+            if st.st_size < threshold:
+                continue
+            try:
+                res_fp = fp.resolve()
+            except OSError:
+                res_fp = fp
+            age_hours = round(max(0.0, (now - st.st_mtime) / 3600.0), 2) if st.st_mtime else 0.0
+            items.append({
+                "name": name,
+                "rel_path": str(fp.relative_to(run_scratch)),
+                "path": str(res_fp),
+                "size_bytes": st.st_size,
+                "size_mb": round(st.st_size / (1024 * 1024), 2),
+                "mtime": st.st_mtime,
+                "age_hours": age_hours,
+                "referenced_in_meta": res_fp in protected_resolved,
+            })
+
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return items
+
+
+def _plan_scratch_artifact_prune(
+    artifacts: List[Dict[str, Any]],
+    *,
+    keep_latest: int,
+    min_age_hours: float,
+) -> List[Dict[str, Any]]:
+    """Select superseded heavy binary artifacts inside reused scratch dirs while protecting newest + meta-referenced."""
+    keep = max(1, keep_latest)
+    ordered = sorted(artifacts, key=lambda a: a["mtime"], reverse=True)
+    candidates = ordered[keep:]
+    return [
+        a for a in candidates
+        if not a.get("referenced_in_meta") and a["age_hours"] >= max(0.0, min_age_hours)
+    ]
 
 
 def _is_stage7_process_file(name: str) -> bool:
@@ -514,8 +638,9 @@ def cleanup_run_dir(
                     "file_count": cnt,
                 })
 
-    # 2b. Inspect `/tmp/rd-scratch/<run_id>/` for unregistered heavy orphans & opt-in superseded build-copy pruning
+    # 2b. Inspect `/tmp/rd-scratch/<run_id>/` for unregistered heavy orphans, stacked candidate binaries, & opt-in pruning
     scratch_entries = _inspect_run_scratch_entries(run_dir.name, effective_jail, registered_tps, now=now)
+    meta_ref_files = _collect_meta_referenced_files(meta)
     unregistered_heavy = [
         e for e in scratch_entries
         if not e["registered_in_meta"] and e["size_bytes"] >= ORPHAN_SCRATCH_ALERT_BYTES
@@ -526,6 +651,7 @@ def cleanup_run_dir(
             f"Unregistered heavy scratch entries under {effective_jail / run_dir.name}: {orphan_summary}; "
             "register in meta.json.temp_paths or prune superseded copies with --prune-scratch-keep 1 --apply."
         )
+    pruned_dir_paths: set[Path] = set()
     if prune_scratch_keep is not None:
         planned_paths = {item["path"] for item in planned}
         for item in _plan_scratch_prune(
@@ -533,16 +659,49 @@ def cleanup_run_dir(
             keep_latest=prune_scratch_keep,
             min_age_hours=prune_scratch_min_age_hours,
         ):
-            resolved_p = str(Path(item["path"]).resolve())
+            resolved_p = Path(item["path"]).resolve()
+            pruned_dir_paths.add(resolved_p)
+            if str(resolved_p) in planned_paths:
+                continue
+            planned_paths.add(str(resolved_p))
+            planned.append({
+                "layer": "pruned_scratch",
+                "path": str(resolved_p),
+                "rel_path": item["path"],
+                "size_bytes": item["size_bytes"],
+                "file_count": item["file_count"],
+            })
+
+    scratch_artifacts = _inspect_run_scratch_artifacts(
+        run_dir.name,
+        effective_jail,
+        skip_dirs=pruned_dir_paths,
+        protected_files=meta_ref_files,
+        now=now,
+    )
+    if len(scratch_artifacts) > 1:
+        extra_mb = round(sum(a["size_bytes"] for a in scratch_artifacts[1:]) / (1024 * 1024), 2)
+        warnings.append(
+            f"Stacked candidate binaries under {effective_jail / run_dir.name} ({len(scratch_artifacts)} files, ~{extra_mb} MB older copies); "
+            "run with --prune-scratch-keep 1 --apply to reclaim superseded APKs/IPAs/HAPs while keeping incremental build caches."
+        )
+    if prune_scratch_keep is not None:
+        planned_paths = {item["path"] for item in planned}
+        for art in _plan_scratch_artifact_prune(
+            scratch_artifacts,
+            keep_latest=prune_scratch_keep,
+            min_age_hours=prune_scratch_min_age_hours,
+        ):
+            resolved_p = str(Path(art["path"]).resolve())
             if resolved_p in planned_paths:
                 continue
             planned_paths.add(resolved_p)
             planned.append({
-                "layer": "pruned_scratch",
+                "layer": "pruned_scratch_artifact",
                 "path": resolved_p,
-                "rel_path": item["path"],
-                "size_bytes": item["size_bytes"],
-                "file_count": item["file_count"],
+                "rel_path": art["path"],
+                "size_bytes": art["size_bytes"],
+                "file_count": 1,
             })
 
     # 3. Inspect Layer-3 process docs/traces when `--stage7` is requested
@@ -642,6 +801,7 @@ def _audit_scratch_jail(
     jail_root: Path,
     run_stages: Dict[str, str],
     run_temp_paths: Dict[str, List[str]],
+    run_ref_files: Optional[Dict[str, set[Path]]] = None,
     *,
     now: float,
     min_age_seconds: float,
@@ -649,7 +809,7 @@ def _audit_scratch_jail(
     prune_scratch_keep: Optional[int] = None,
     prune_scratch_min_age_hours: float = 1.0,
 ) -> Dict[str, Any]:
-    """Audit `/tmp/rd-scratch`; auto-GC terminal runs and optionally prune superseded heavy copies in active runs."""
+    """Audit `/tmp/rd-scratch`; auto-GC terminal runs and optionally prune superseded heavy copies/artifacts in active runs."""
     entries: List[Dict[str, Any]] = []
     oversized_active_runs: List[Dict[str, Any]] = []
     total_bytes = 0
@@ -657,6 +817,7 @@ def _audit_scratch_jail(
     deleted_bytes = 0
     deleted_entries = 0
     pruned_items: List[str] = []
+    ref_map = run_ref_files or {}
     if jail_root.is_dir():
         for entry in sorted(jail_root.iterdir()):
             if entry.name.startswith(".") or not _is_within_jail(entry, jail_root):
@@ -671,6 +832,8 @@ def _audit_scratch_jail(
             deleted = False
             heavy_subdirs: List[Dict[str, Any]] = []
             prunable_subdirs: List[Dict[str, Any]] = []
+            prunable_artifacts: List[Dict[str, Any]] = []
+            heavy_artifacts: List[Dict[str, Any]] = []
             if eligible:
                 reclaimable_bytes += sz
                 if apply:
@@ -685,6 +848,7 @@ def _audit_scratch_jail(
                     run_temp_paths.get(entry.name, []),
                     now=now,
                 )
+                skip_dirs: set[Path] = set()
                 if prune_scratch_keep is not None:
                     prunable_subdirs = _plan_scratch_prune(
                         children,
@@ -692,6 +856,7 @@ def _audit_scratch_jail(
                         min_age_hours=prune_scratch_min_age_hours,
                     )
                     for cand in prunable_subdirs:
+                        skip_dirs.add(Path(cand["path"]).resolve())
                         reclaimable_bytes += cand["size_bytes"]
                         if apply:
                             target = Path(cand["path"])
@@ -700,7 +865,29 @@ def _audit_scratch_jail(
                                 deleted_bytes += cand["size_bytes"]
                                 deleted_entries += 1
                                 pruned_items.append(f"{entry.name}/{cand['name']}")
-                if sz >= ACTIVE_SCRATCH_ALERT_BYTES:
+                heavy_artifacts = _inspect_run_scratch_artifacts(
+                    entry.name,
+                    jail_root,
+                    skip_dirs=skip_dirs,
+                    protected_files=ref_map.get(entry.name, set()),
+                    now=now,
+                )
+                if prune_scratch_keep is not None:
+                    prunable_artifacts = _plan_scratch_artifact_prune(
+                        heavy_artifacts,
+                        keep_latest=prune_scratch_keep,
+                        min_age_hours=prune_scratch_min_age_hours,
+                    )
+                    for art in prunable_artifacts:
+                        reclaimable_bytes += art["size_bytes"]
+                        if apply:
+                            target = Path(art["path"])
+                            if target.exists() or target.is_symlink():
+                                _delete_path(target)
+                                deleted_bytes += art["size_bytes"]
+                                deleted_entries += 1
+                                pruned_items.append(f"{entry.name}/{art['rel_path']}")
+                if sz >= ACTIVE_SCRATCH_ALERT_BYTES or len(heavy_artifacts) > 1:
                     heavy_subdirs = [
                         {
                             "name": c["name"],
@@ -711,13 +898,20 @@ def _audit_scratch_jail(
                         }
                         for c in sorted(children, key=lambda x: x["size_bytes"], reverse=True)[:5]
                     ]
+                    prunable_total_bytes = sum(c["size_bytes"] for c in prunable_subdirs) + sum(
+                        a["size_bytes"] for a in prunable_artifacts
+                    )
                     oversized_active_runs.append({
                         "name": entry.name,
                         "linked_stage": linked_stage,
                         "size_mb": round(sz / (1024 * 1024), 2),
                         "heavy_subdirs": heavy_subdirs,
-                        "prunable_count": len(prunable_subdirs),
-                        "prunable_mb": round(sum(c["size_bytes"] for c in prunable_subdirs) / (1024 * 1024), 2),
+                        "heavy_artifacts_count": len(heavy_artifacts),
+                        "heavy_artifacts_mb": round(sum(a["size_bytes"] for a in heavy_artifacts) / (1024 * 1024), 2),
+                        "prunable_count": len(prunable_subdirs) + len(prunable_artifacts),
+                        "prunable_mb": round(prunable_total_bytes / (1024 * 1024), 2),
+                        "prunable_artifacts_count": len(prunable_artifacts),
+                        "prunable_artifacts_mb": round(sum(a["size_bytes"] for a in prunable_artifacts) / (1024 * 1024), 2),
                     })
             rec: Dict[str, Any] = {
                 "name": entry.name,
@@ -766,6 +960,7 @@ def audit_state_root(
     runs: List[Dict[str, Any]] = []
     run_stages: Dict[str, str] = {}
     run_temp_paths: Dict[str, List[str]] = {}
+    run_ref_files: Dict[str, set[Path]] = {}
     total_bytes = 0
     total_reclaimable = 0
     total_deleted = 0
@@ -787,6 +982,7 @@ def audit_state_root(
                 if (meta and isinstance(meta.get("temp_paths"), list))
                 else []
             )
+            run_ref_files[entry.name] = _collect_meta_referenced_files(meta)
             eligible = stage in TERMINAL_STAGES and (now - newest) >= min_age_seconds
 
             only_caches_for_run = bool(clean_build_caches and not eligible)
@@ -852,6 +1048,7 @@ def audit_state_root(
         effective_jail,
         run_stages,
         run_temp_paths,
+        run_ref_files,
         now=now,
         min_age_seconds=min_age_seconds,
         apply=apply,

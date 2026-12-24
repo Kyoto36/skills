@@ -493,6 +493,124 @@ class CleanupRunTests(unittest.TestCase):
             self.assertFalse((inv_run / "06-requirement-acceptance.md").exists())
             self.assertTrue((inv_run / "06-summary.md").exists())
 
+    def test_prunes_stacked_artifacts_in_reused_scratch_and_cleans_stage1_subreports(self) -> None:
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            jail = root / "rd-scratch"
+
+            # 1. Active run reusing ONE scratch build dir across 4 rounds (stacked APKs + Gradle build cache)
+            active_run = state_root / "20261224-reused-build"
+            (active_run / "_tmp").mkdir(parents=True)
+            (active_run / "_tmp" / "live.snap.json").write_text("{}", encoding="utf-8")
+
+            reused_dir = jail / "20261224-reused-build" / "android-reused"
+            art_dir = reused_dir / "artifacts"
+            gradle_build = reused_dir / "app" / "build" / "outputs"
+            art_dir.mkdir(parents=True)
+            gradle_build.mkdir(parents=True)
+
+            apk_old1 = art_dir / "app-r1.apk"
+            apk_old2 = art_dir / "app-r2.apk"
+            apk_pinned = art_dir / "app-r3-pinned.apk"
+            apk_latest = art_dir / "app-r4-latest.apk"
+            gradle_apk = gradle_build / "app-debug.apk"
+            for p in (apk_old1, apk_old2, apk_pinned, apk_latest, gradle_apk):
+                p.write_bytes(b"a" * 4096)
+
+            now = time.time()
+            os.utime(apk_old1, (now - 8 * 3600, now - 8 * 3600))
+            os.utime(apk_old2, (now - 5 * 3600, now - 5 * 3600))
+            os.utime(apk_pinned, (now - 3 * 3600, now - 3 * 3600))
+            os.utime(apk_latest, (now - 1200, now - 1200))
+            os.utime(gradle_apk, (now - 8 * 3600, now - 8 * 3600))
+
+            (active_run / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": "stage_d_verified",
+                    "temp_paths": [str(reused_dir)],
+                    "evidence": {"apk": str(apk_pinned)},
+                }),
+                encoding="utf-8",
+            )
+
+            # 2. Completed run with Stage 1 parallel sub-reports + preflight/start receipts
+            done_run = state_root / "20261224-parallel-stage1"
+            done_run.mkdir(parents=True)
+            (done_run / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+            (done_run / "01-requirement-spec.md").write_text("# final spec\n", encoding="utf-8")
+            (done_run / "01-jd-read-complete-solution.md").write_text("# solution\n", encoding="utf-8")
+            (done_run / "01a-backend.md").write_text("# sub a\n", encoding="utf-8")
+            (done_run / "01b-android.md").write_text("# sub b\n", encoding="utf-8")
+            (done_run / "preflight.json").write_text("{}", encoding="utf-8")
+            (done_run / "preflight-fix.json").write_text("{}", encoding="utf-8")
+            (done_run / "impl-start.json").write_text("{}", encoding="utf-8")
+            (done_run / "worker.start").write_text("pid", encoding="utf-8")
+            (done_run / "worker.receipt").write_text("ok", encoding="utf-8")
+            (done_run / "06-summary.md").write_text("# keep\n", encoding="utf-8")
+
+            orig_art_limit = cleanup_run.HEAVY_ARTIFACT_PRUNE_BYTES
+            orig_active_alert = cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES
+            try:
+                cleanup_run.HEAVY_ARTIFACT_PRUNE_BYTES = 2048
+                cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES = 1024 * 1024  # verify >1 heavy artifact triggers alert alone
+
+                # Batch dry-run detects 4 heavy artifacts inside reused dir, 2 prunable (r1 & r2), protecting r4-latest + r3-pinned + gradle build/
+                batch_dry = cleanup_run.audit_state_root(
+                    state_root,
+                    older_than_days=0.0,
+                    apply=False,
+                    stage7=True,
+                    prune_scratch_keep=1,
+                    prune_scratch_min_age_hours=1.0,
+                    jail_root=jail,
+                )
+                oversized = {o["name"]: o for o in batch_dry["scratch_audit"]["oversized_active_runs"]}
+                self.assertIn("20261224-reused-build", oversized)
+                self.assertEqual(oversized["20261224-reused-build"]["heavy_artifacts_count"], 4)
+                self.assertEqual(oversized["20261224-reused-build"]["prunable_artifacts_count"], 2)
+
+                # Apply single-run maintenance prune: deletes only r1 & r2; keeps r4-latest, r3-pinned, gradle build/ cache, and _tmp/
+                single = cleanup_run.cleanup_run_dir(
+                    active_run,
+                    apply=True,
+                    prune_scratch_keep=1,
+                    prune_scratch_min_age_hours=1.0,
+                    jail_root=jail,
+                )
+                self.assertEqual(single["deleted_entries"], 2)
+                self.assertFalse(apk_old1.exists())
+                self.assertFalse(apk_old2.exists())
+                self.assertTrue(apk_pinned.exists())
+                self.assertTrue(apk_latest.exists())
+                self.assertTrue(gradle_apk.exists())
+                self.assertTrue((active_run / "_tmp" / "live.snap.json").exists())
+
+                # Stage 7 batch apply cleans 01a/01b/preflight/start/receipt while preserving 01-requirement-spec, 01-jd-read-complete-solution & 06-summary
+                cleanup_run.audit_state_root(
+                    state_root,
+                    older_than_days=0.0,
+                    apply=True,
+                    stage7=True,
+                    jail_root=jail,
+                )
+                self.assertFalse((done_run / "01a-backend.md").exists())
+                self.assertFalse((done_run / "01b-android.md").exists())
+                self.assertFalse((done_run / "preflight.json").exists())
+                self.assertFalse((done_run / "preflight-fix.json").exists())
+                self.assertFalse((done_run / "impl-start.json").exists())
+                self.assertFalse((done_run / "worker.start").exists())
+                self.assertFalse((done_run / "worker.receipt").exists())
+                self.assertTrue((done_run / "01-requirement-spec.md").exists())
+                self.assertTrue((done_run / "01-jd-read-complete-solution.md").exists())
+                self.assertTrue((done_run / "06-summary.md").exists())
+            finally:
+                cleanup_run.HEAVY_ARTIFACT_PRUNE_BYTES = orig_art_limit
+                cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES = orig_active_alert
+
 
 if __name__ == "__main__":
     unittest.main()
