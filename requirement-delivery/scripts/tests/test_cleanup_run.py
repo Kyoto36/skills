@@ -611,6 +611,66 @@ class CleanupRunTests(unittest.TestCase):
                 cleanup_run.HEAVY_ARTIFACT_PRUNE_BYTES = orig_art_limit
                 cleanup_run.ACTIVE_SCRATCH_ALERT_BYTES = orig_active_alert
 
+    def test_stage7_cleans_unregistered_run_scratch_and_extended_multi_round_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jail = root / "rd-scratch"
+
+            done_run = root / "20261225-long-ohos-run"
+            (done_run / "evidence").mkdir(parents=True)
+            (done_run / "evidence" / "shot.png").write_bytes(b"png")
+
+            # Unregistered leftovers inside /tmp/rd-scratch/<run_id>/ plus one registered child
+            run_scratch = jail / done_run.name
+            (run_scratch / "logs").mkdir(parents=True)
+            (run_scratch / "logs" / "build.log").write_text("build output", encoding="utf-8")
+            reg_apk = run_scratch / "candidate.hap"
+            reg_apk.write_bytes(b"h" * 2048)
+
+            # Sibling run scratch dir must never be touched
+            sibling_scratch = jail / "20261225-other-active-run"
+            sibling_scratch.mkdir(parents=True)
+            (sibling_scratch / "keep.hap").write_bytes(b"k" * 1024)
+
+            # Extended multi-round process reports + preserved final docs
+            (done_run / "01-requirement-spec.md").write_text("# spec\n", encoding="utf-8")
+            (done_run / "02-design-spec.md").write_text("# design\n", encoding="utf-8")
+            (done_run / "02-code-fix-report.md").write_text("# fix\n", encoding="utf-8")
+            (done_run / "03-tech-report.md").write_text("# tech\n", encoding="utf-8")
+            (done_run / "06-summary.md").write_text("# summary\n", encoding="utf-8")
+            (done_run / "07-final-delivery-report.md").write_text("# final\n", encoding="utf-8")
+            (done_run / "07-formal-package-retest-report.md").write_text("# retest\n", encoding="utf-8")
+            (done_run / "08-backend-signature-audit.md").write_text("# audit\n", encoding="utf-8")
+            (done_run / "13r-bookmark-backend-review.md").write_text("# review\n", encoding="utf-8")
+            (done_run / "19-qq-fg-device-retest-report.md").write_text("# final retest\n", encoding="utf-8")
+            (done_run / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": "completed",
+                    "temp_paths": [str(reg_apk)],
+                }),
+                encoding="utf-8",
+            )
+
+            applied = cleanup_run.cleanup_run_dir(done_run, apply=True, stage7=True, jail_root=jail)
+            self.assertGreater(applied["deleted_entries"], 0)
+            # Full run scratch dir cleaned (including unregistered logs/), sibling intact
+            self.assertFalse(run_scratch.exists())
+            self.assertTrue((sibling_scratch / "keep.hap").exists())
+            # Multi-round process reports cleaned
+            self.assertFalse((done_run / "02-code-fix-report.md").exists())
+            self.assertFalse((done_run / "03-tech-report.md").exists())
+            self.assertFalse((done_run / "07-formal-package-retest-report.md").exists())
+            self.assertFalse((done_run / "08-backend-signature-audit.md").exists())
+            self.assertFalse((done_run / "13r-bookmark-backend-review.md").exists())
+            self.assertFalse((done_run / "19-qq-fg-device-retest-report.md").exists())
+            # Preserved specs, summary, final delivery report, evidence, meta
+            self.assertTrue((done_run / "01-requirement-spec.md").exists())
+            self.assertTrue((done_run / "02-design-spec.md").exists())
+            self.assertTrue((done_run / "06-summary.md").exists())
+            self.assertTrue((done_run / "07-final-delivery-report.md").exists())
+            self.assertTrue((done_run / "evidence" / "shot.png").exists())
+            self.assertTrue((done_run / "meta.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

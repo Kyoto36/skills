@@ -44,6 +44,7 @@ CLEANABLE_WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "Deriv
 STAGE7_PROCESS_SUFFIXES = (".pftrace", ".pftrace.gz", ".log", ".start", ".receipt")
 STAGE7_PRESERVE_EXACT = {
     "06-summary.md",
+    "07-final-delivery-report.md",
 }
 
 STAGE7_PROCESS_EXACT = {
@@ -58,11 +59,13 @@ STAGE7_PROCESS_EXACT = {
 STAGE7_PROCESS_PATTERNS = [
     re.compile(r"^01[a-z]-.*\.md$"),
     re.compile(r"^02-phase\d+-design\.md$"),
+    re.compile(r"^0[23][a-z]?-.*-(?:report|audit|diff|log|notes|review|fix|impl|prep)\.md$"),
     re.compile(r"^04(?:r)?-.*\.md$"),
     re.compile(r"^05[a-z]?-.*\.md$"),
     re.compile(r"^06[a-z]?-.*\.md$"),
     re.compile(r"^07-(?:prep|device|fix|impl|review|edge)-.*\.md$"),
     re.compile(r"^08(?:r)?-(?:prep|device|fix|impl|review)-.*\.md$"),
+    re.compile(r"^(?:0[7-9]|[1-9]\d)[a-z]?(?:r)?-.*-(?:report|audit|diff|log|notes|retest|review|fix|impl|prep)\.md$"),
     re.compile(r"^(?:audit-[^/]+|[^/]+-audit|[^/]+-pre|preflight(?:-[^/]+)?|[^/]+-start|[^/]+[.-]snap|readonly)\.json$"),
 ]
 
@@ -541,6 +544,7 @@ def cleanup_run_dir(
     only_build_caches: bool = False,
     prune_scratch_keep: Optional[int] = None,
     prune_scratch_min_age_hours: float = 1.0,
+    include_run_scratch: bool = True,
     jail_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     run_dir = run_dir.expanduser().resolve()
@@ -704,7 +708,7 @@ def cleanup_run_dir(
                 "file_count": 1,
             })
 
-    # 3. Inspect Layer-3 process docs/traces when `--stage7` is requested
+    # 3. Inspect Layer-3 process docs/traces & run's own scratch dir when `--stage7` is requested
     if stage7 and not maintenance_only:
         if stage not in TERMINAL_STAGES and not force:
             warnings.append(
@@ -721,6 +725,28 @@ def cleanup_run_dir(
                         "size_bytes": sz,
                         "file_count": cnt,
                     })
+            run_scratch = effective_jail / run_dir.name
+            if include_run_scratch and run_scratch.exists() and not run_scratch.is_symlink() and _is_within_jail(run_scratch, effective_jail):
+                resolved_scratch = run_scratch.resolve()
+                # Deduplicate any child temp_paths already covered by the full run scratch directory.
+                planned = [
+                    item for item in planned
+                    if not (
+                        item["layer"] in {"temp_paths", "pruned_scratch", "pruned_scratch_artifact"}
+                        and (
+                            Path(item["path"]) == resolved_scratch
+                            or str(Path(item["path"])).startswith(str(resolved_scratch) + os.sep)
+                        )
+                    )
+                ]
+                sz, cnt = _path_size_and_count(resolved_scratch)
+                planned.append({
+                    "layer": "run_scratch_dir",
+                    "path": str(resolved_scratch),
+                    "rel_path": str(resolved_scratch),
+                    "size_bytes": sz,
+                    "file_count": cnt,
+                })
 
     # 4. Opt-in regenerable build-cache cleanup inside protected worktrees (`--clean-build-caches`)
     if clean_build_caches:
@@ -992,6 +1018,7 @@ def audit_state_root(
                 stage7=(stage7 and eligible),
                 clean_build_caches=clean_build_caches,
                 only_build_caches=only_caches_for_run,
+                include_run_scratch=False,
                 jail_root=effective_jail,
             )
             res["run_size_mb"] = round(run_sz / (1024 * 1024), 2)

@@ -213,6 +213,45 @@ class ComboWorkspaceTests(unittest.TestCase):
         # Source repo's ignored files remain intact.
         self.assertTrue((self.android / "local.properties").is_file())
 
+    def test_passthrough_default_flutter_and_ohos_nested_ignored_configs(self):
+        ohos_repo = self._init_repo("xthelper_flutter")
+        (ohos_repo / ".gitignore").write_text(
+            "android/local.properties\nohos/local.properties\nohos/local-debug-signing.json5\n",
+            encoding="utf-8",
+        )
+        self._git(ohos_repo, "add", ".gitignore")
+        self._git(
+            ohos_repo,
+            "-c", "user.name=tester", "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "add ohos gitignore",
+        )
+        (ohos_repo / "android").mkdir()
+        (ohos_repo / "android" / "local.properties").write_text("sdk.dir=/fake/android\n", encoding="utf-8")
+        (ohos_repo / "ohos").mkdir()
+        (ohos_repo / "ohos" / "local.properties").write_text("flutter.sdk=/fake/flutter\n", encoding="utf-8")
+        (ohos_repo / "ohos" / "local-debug-signing.json5").write_text("{}\n", encoding="utf-8")
+
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="ohos-combo",
+            source_root=self.source_root,
+            writable_repos=["xthelper_flutter", "flutter_module"],
+        )
+        entry = next(e for e in created["writable_repos"] if e["name"] == "xthelper_flutter")
+        wt_ohos = Path(entry["worktree_path"])
+        self.assertEqual(
+            sorted(entry["passthrough_ignored"]),
+            ["android/local.properties", "ohos/local-debug-signing.json5", "ohos/local.properties"],
+        )
+        self.assertEqual(
+            (wt_ohos / "ohos" / "local.properties").read_text(encoding="utf-8"),
+            "flutter.sdk=/fake/flutter\n",
+        )
+        self.assertEqual(self._git(wt_ohos, "status", "--porcelain"), "")
+        rc, cleaned = combo_workspace.cleanup_combo_workspace(self.run_dir, "ohos-combo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cleaned["event"], "combo_cleaned")
+
 
 if __name__ == "__main__":
     unittest.main()

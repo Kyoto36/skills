@@ -28,6 +28,9 @@ DEFAULT_IGNORED_CONFIG_FILES: Tuple[str, ...] = (
     "local.properties",
     "keystore.properties",
     "key.properties",
+    "android/local.properties",
+    "ohos/local.properties",
+    "ohos/local-debug-signing.json5",
 )
 
 
