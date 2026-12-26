@@ -34,7 +34,8 @@ ACTIVE_SCRATCH_ALERT_BYTES = 500 * 1024 * 1024
 ORPHAN_SCRATCH_ALERT_BYTES = 50 * 1024 * 1024
 HEAVY_SCRATCH_PRUNE_BYTES = 100 * 1024 * 1024
 HEAVY_ARTIFACT_PRUNE_BYTES = 50 * 1024 * 1024
-OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx"}
+OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx", ".log"}
+EVIDENCE_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 SCRATCH_ARTIFACT_EXTENSIONS = {".apk", ".ipa", ".hap", ".aab", ".bin", ".dmg", ".zip"}
 SCRATCH_ARTIFACT_SKIP_DIRS = {".git", "build", ".gradle", ".dart_tool", "DerivedData", "node_modules", "Pods", "oh_modules", "target"}
 WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "oh_modules", "node_modules", "Pods", "target"}
@@ -43,6 +44,7 @@ WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "
 CLEANABLE_WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "target"}
 STAGE7_PROCESS_SUFFIXES = (".pftrace", ".pftrace.gz", ".log", ".start", ".receipt")
 STAGE7_PRESERVE_EXACT = {
+    "01-requirement-spec.md",
     "06-summary.md",
     "07-final-delivery-report.md",
 }
@@ -58,6 +60,7 @@ STAGE7_PROCESS_EXACT = {
 }
 STAGE7_PROCESS_PATTERNS = [
     re.compile(r"^01[a-z]-.*\.md$"),
+    re.compile(r"^01-.*(?:investigation|impact-analysis|root-cause|audit|scan|report|notes|triage)\.md$"),
     re.compile(r"^02-phase\d+-design\.md$"),
     re.compile(r"^0[23][a-z]?-.*-(?:report|audit|diff|log|notes|review|fix|impl|prep)\.md$"),
     re.compile(r"^04(?:r)?-.*\.md$"),
@@ -407,11 +410,71 @@ def _is_stage7_process_file(name: str) -> bool:
     return any(pat.match(name) for pat in STAGE7_PROCESS_PATTERNS)
 
 
+def _dir_has_extracted_images(parent_dir: Path, *, exclude_name: str) -> bool:
+    """Return True if sibling files/dirs (e.g. `attachments/*.png`) hold extracted screenshots."""
+    if not parent_dir.is_dir():
+        return False
+    for child in parent_dir.iterdir():
+        if child.name == exclude_name or child.is_symlink():
+            continue
+        if child.is_file() and child.suffix.lower() in EVIDENCE_IMAGE_EXTENSIONS:
+            try:
+                if child.stat().st_size > 0:
+                    return True
+            except OSError:
+                continue
+        elif child.is_dir() and not child.name.lower().endswith(".xcresult"):
+            for root, dirs, files in os.walk(child, followlinks=False):
+                dirs[:] = [d for d in dirs if not d.lower().endswith(".xcresult")]
+                for fn in files:
+                    fp = Path(root) / fn
+                    if fp.suffix.lower() in EVIDENCE_IMAGE_EXTENSIONS:
+                        try:
+                            if fp.stat().st_size > 0:
+                                return True
+                        except OSError:
+                            continue
+    return False
+
+
+def _find_evidence_xcresult_bundles(run_dir: Path) -> List[Dict[str, Any]]:
+    """Locate raw `.xcresult` bundles mistakenly stored under `evidence/`."""
+    ev_dir = run_dir / "evidence"
+    if not ev_dir.is_dir() or ev_dir.is_symlink():
+        return []
+    found: List[Dict[str, Any]] = []
+    for root, dirs, _ in os.walk(ev_dir, followlinks=False):
+        root_path = Path(root)
+        keep_dirs: List[str] = []
+        for d in sorted(dirs):
+            dp = root_path / d
+            if dp.is_symlink():
+                continue
+            if d.lower().endswith(".xcresult"):
+                sz, cnt = _path_size_and_count(dp)
+                found.append({
+                    "path": str(dp.relative_to(run_dir)),
+                    "abs_path": str(dp),
+                    "size_bytes": sz,
+                    "size_mb": round(sz / (1024 * 1024), 2),
+                    "file_count": cnt,
+                    "has_sibling_screenshots": _dir_has_extracted_images(root_path, exclude_name=d),
+                })
+                continue
+            keep_dirs.append(d)
+        dirs[:] = keep_dirs
+    found.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return found[:10]
+
+
 def _find_oversized_files(run_dir: Path) -> List[Dict[str, Any]]:
     found: List[Dict[str, Any]] = []
     for root, dirs, files in os.walk(run_dir, followlinks=False):
-        # Skip nested worktrees to keep scan fast and bounded
-        dirs[:] = [d for d in dirs if d not in PROTECTED_TMP_SUBDIRS]
+        # Skip nested worktrees and raw .xcresult bundles (reported separately)
+        dirs[:] = [
+            d for d in dirs
+            if d not in PROTECTED_TMP_SUBDIRS and not d.lower().endswith(".xcresult")
+        ]
         for name in files:
             fp = Path(root) / name
             try:
@@ -709,6 +772,7 @@ def cleanup_run_dir(
             })
 
     # 3. Inspect Layer-3 process docs/traces & run's own scratch dir when `--stage7` is requested
+    evidence_xcresults = _find_evidence_xcresult_bundles(run_dir)
     if stage7 and not maintenance_only:
         if stage not in TERMINAL_STAGES and not force:
             warnings.append(
@@ -725,6 +789,20 @@ def cleanup_run_dir(
                         "size_bytes": sz,
                         "file_count": cnt,
                     })
+            for bundle in evidence_xcresults:
+                if bundle["has_sibling_screenshots"]:
+                    planned.append({
+                        "layer": "stage7_evidence_xcresult",
+                        "path": bundle["abs_path"],
+                        "rel_path": bundle["path"],
+                        "size_bytes": bundle["size_bytes"],
+                        "file_count": bundle["file_count"],
+                    })
+                else:
+                    warnings.append(
+                        f"Preserved raw xcresult bundle under evidence/ without extracted sibling screenshots "
+                        f"({bundle['path']}, {bundle['size_mb']} MB); extract PNGs and move raw xcresult to /tmp/rd-scratch/<run_id>/."
+                    )
             run_scratch = effective_jail / run_dir.name
             if include_run_scratch and run_scratch.exists() and not run_scratch.is_symlink() and _is_within_jail(run_scratch, effective_jail):
                 resolved_scratch = run_scratch.resolve()
@@ -793,6 +871,17 @@ def cleanup_run_dir(
             "re-run with --clean-build-caches --apply or run combo_workspace.py cleanup when safe."
         )
 
+    remaining_xcresults = [
+        {k: v for k, v in b.items() if k != "abs_path"}
+        for b in (_find_evidence_xcresult_bundles(run_dir) if apply else evidence_xcresults)
+    ]
+    if remaining_xcresults and not (stage7 and not maintenance_only and (stage in TERMINAL_STAGES or force) and not apply):
+        total_xc_mb = round(sum(b["size_bytes"] for b in remaining_xcresults) / (1024 * 1024), 2)
+        warnings.append(
+            f"Raw .xcresult bundle(s) inside evidence/ ({total_xc_mb} MB across {len(remaining_xcresults)} bundle(s)); "
+            "keep raw xcresult in /tmp/rd-scratch/<run_id>/ and retain only extracted screenshots in evidence/."
+        )
+
     return {
         "event": "cleanup_run",
         "run_dir": str(run_dir),
@@ -816,6 +905,7 @@ def cleanup_run_dir(
         "preserved_worktrees": preserved_worktrees,
         "out_of_jail_temp_paths": out_of_jail_temp_paths,
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
+        "oversized_evidence_bundles": remaining_xcresults,
         "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
         "worktree_build_caches": worktree_build_caches,
         "warnings": warnings,
@@ -854,7 +944,13 @@ def _audit_scratch_jail(
             age_s = max(0.0, now - newest) if newest else 0.0
             age_days = round(age_s / 86400.0, 2)
             linked_stage = run_stages.get(entry.name, "unmatched")
-            eligible = linked_stage in TERMINAL_STAGES and age_s >= min_age_seconds
+            if linked_stage == "unmatched" and entry.is_file() and not entry.is_symlink():
+                # Loose files directly under /tmp/rd-scratch/ violate `<run_id>/` isolation;
+                # safely GC once at least 24h old and past `--older-than-days` (never touching unmatched dirs).
+                linked_stage = "stray_file"
+                eligible = age_s >= max(min_age_seconds, 86400.0)
+            else:
+                eligible = linked_stage in TERMINAL_STAGES and age_s >= min_age_seconds
             deleted = False
             heavy_subdirs: List[Dict[str, Any]] = []
             prunable_subdirs: List[Dict[str, Any]] = []
@@ -1037,6 +1133,7 @@ def audit_state_root(
                 or bool(res["meta_bloated"])
                 or bool(res["oversized_tmp_dirs"])
                 or bool(res["oversized_files"])
+                or bool(res["oversized_evidence_bundles"])
                 or bool(res["worktree_build_caches"])
                 or (not eligible and res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES)
                 or (stage in TERMINAL_STAGES and run_sz >= OVERSIZED_RUN_BYTES)
@@ -1054,6 +1151,7 @@ def audit_state_root(
                     "preserved_worktrees": res["preserved_worktrees"],
                     "out_of_jail_temp_paths": res["out_of_jail_temp_paths"][:5],
                     "oversized_files": res["oversized_files"][:3],
+                    "oversized_evidence_bundles": res["oversized_evidence_bundles"][:3],
                     "oversized_tmp_dirs": res["oversized_tmp_dirs"][:3],
                     "worktree_build_caches": res["worktree_build_caches"][:3],
                 })

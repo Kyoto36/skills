@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -670,6 +672,79 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue((done_run / "07-final-delivery-report.md").exists())
             self.assertTrue((done_run / "evidence" / "shot.png").exists())
             self.assertTrue((done_run / "meta.json").exists())
+
+    def test_stage7_cleans_unlettered_01_docs_redundant_xcresult_and_stale_stray_scratch_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "state"
+            jail = Path(tmp) / "rd-scratch"
+            jail.mkdir(parents=True)
+            done_run = root / "20261226-xcresult-and-stage1"
+            # Case A: redundant .xcresult with extracted sibling screenshots + large build log
+            runner_dir = done_run / "evidence" / "ui-runner-1316"
+            (runner_dir / "attachments").mkdir(parents=True)
+            (runner_dir / "attachments" / "shot1.png").write_bytes(b"png-data")
+            dup_xc = runner_dir / "uitests.xcresult" / "Data"
+            dup_xc.mkdir(parents=True)
+            (dup_xc / "blob0").write_bytes(b"x" * 2048)
+            (runner_dir / "build-for-testing.log").write_bytes(b"L" * (1024 * 1024 + 16))
+            # Case B: standalone .xcresult WITHOUT sibling screenshots must be preserved with warning
+            solo_dir = done_run / "evidence" / "solo-runner"
+            solo_xc = solo_dir / "only.xcresult" / "Data"
+            solo_xc.mkdir(parents=True)
+            (solo_xc / "blob0").write_bytes(b"y" * 1024)
+            # Stage 1 unlettered process reports + preserved requirement spec / final solution doc
+            (done_run / "01-stage1-investigation.md").write_text("# inv\n", encoding="utf-8")
+            (done_run / "01-impact-analysis.md").write_text("# impact\n", encoding="utf-8")
+            (done_run / "01-requirement-spec.md").write_text("# spec\n", encoding="utf-8")
+            (done_run / "01-jd-read-complete-solution.md").write_text("# solution\n", encoding="utf-8")
+            (done_run / "06-summary.md").write_text("# summary\n", encoding="utf-8")
+            (done_run / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+
+            # Stray loose files directly under /tmp/rd-scratch/ (stale vs fresh) + unmatched dir
+            stale_stray = jail / "zentao-6024-migration.patch"
+            stale_stray.write_text("diff\n", encoding="utf-8")
+            old_ts = time.time() - 30 * 3600
+            os.utime(stale_stray, (old_ts, old_ts))
+            fresh_stray = jail / "active.log"
+            fresh_stray.write_text("fresh\n", encoding="utf-8")
+            unmatched_dir = jail / "20261226-other-runtime-dir"
+            unmatched_dir.mkdir(parents=True)
+            (unmatched_dir / "keep.txt").write_text("keep", encoding="utf-8")
+            os.utime(unmatched_dir / "keep.txt", (old_ts, old_ts))
+            os.utime(unmatched_dir, (old_ts, old_ts))
+
+            # Dry-run audit surfaces oversized log + both xcresult bundles + stray file eligibility
+            dry = cleanup_run.audit_state_root(root, older_than_days=0.0, apply=False, stage7=True, jail_root=jail)
+            self.assertEqual(len(dry["attention_runs"]), 1)
+            att = dry["attention_runs"][0]
+            self.assertEqual(len(att["oversized_evidence_bundles"]), 2)
+            self.assertTrue(any(f["path"].endswith("build-for-testing.log") for f in att["oversized_files"]))
+            scratch_by_name = {e["name"]: e for e in dry["scratch_audit"]["entries"]}
+            self.assertEqual(scratch_by_name["zentao-6024-migration.patch"]["linked_stage"], "stray_file")
+            self.assertTrue(scratch_by_name["zentao-6024-migration.patch"]["eligible_for_gc"])
+            self.assertEqual(scratch_by_name["active.log"]["linked_stage"], "stray_file")
+            self.assertFalse(scratch_by_name["active.log"]["eligible_for_gc"])
+            self.assertEqual(scratch_by_name["20261226-other-runtime-dir"]["linked_stage"], "unmatched")
+            self.assertFalse(scratch_by_name["20261226-other-runtime-dir"]["eligible_for_gc"])
+
+            # Apply batch stage7 cleanup
+            applied = cleanup_run.audit_state_root(root, older_than_days=0.0, apply=True, stage7=True, jail_root=jail)
+            self.assertFalse((done_run / "01-stage1-investigation.md").exists())
+            self.assertFalse((done_run / "01-impact-analysis.md").exists())
+            self.assertTrue((done_run / "01-requirement-spec.md").exists())
+            self.assertTrue((done_run / "01-jd-read-complete-solution.md").exists())
+            self.assertTrue((done_run / "06-summary.md").exists())
+            # Redundant xcresult removed while extracted PNG and build log remain intact
+            self.assertFalse((runner_dir / "uitests.xcresult").exists())
+            self.assertTrue((runner_dir / "attachments" / "shot1.png").exists())
+            self.assertTrue((runner_dir / "build-for-testing.log").exists())
+            # Standalone xcresult without sibling screenshots preserved with warning
+            self.assertTrue((solo_dir / "only.xcresult").exists())
+            self.assertTrue(any("only.xcresult" in w for w in applied["runs"][0]["warnings"]))
+            # Stale stray file deleted; fresh stray file and unmatched directory untouched
+            self.assertFalse(stale_stray.exists())
+            self.assertTrue(fresh_stray.exists())
+            self.assertTrue((unmatched_dir / "keep.txt").exists())
 
 
 if __name__ == "__main__":
