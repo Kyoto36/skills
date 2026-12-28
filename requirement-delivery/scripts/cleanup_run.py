@@ -37,6 +37,7 @@ HEAVY_ARTIFACT_PRUNE_BYTES = 50 * 1024 * 1024
 OVERSIZED_EXTENSIONS = {".apk", ".ipa", ".hap", ".bin", ".pftrace", ".zip", ".tar", ".gz", ".dmg", ".xlsx", ".log"}
 EVIDENCE_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 SCRATCH_ARTIFACT_EXTENSIONS = {".apk", ".ipa", ".hap", ".aab", ".bin", ".dmg", ".zip"}
+SCRATCH_ARTIFACT_BUNDLE_EXTENSIONS = {".app"}
 SCRATCH_ARTIFACT_SKIP_DIRS = {".git", "build", ".gradle", ".dart_tool", "DerivedData", "node_modules", "Pods", "oh_modules", "target"}
 WORKTREE_BUILD_CACHE_NAMES = {"build", ".gradle", ".dart_tool", "DerivedData", "oh_modules", "node_modules", "Pods", "target"}
 # Pure local compiler/build outputs safe to purge on demand via `--clean-build-caches`
@@ -60,10 +61,10 @@ STAGE7_PROCESS_EXACT = {
 }
 STAGE7_PROCESS_PATTERNS = [
     re.compile(r"^01[a-z]-.*\.md$"),
-    re.compile(r"^01-.*(?:investigation|impact-analysis|root-cause|audit|scan|report|notes|triage)\.md$"),
+    re.compile(r"^01-.*(?:investigation|impact-analysis|root-cause|audit|scan|report|notes|triage|plan)\.md$"),
     re.compile(r"^02-phase\d+-design\.md$"),
-    re.compile(r"^0[23][a-z]?-.*-(?:report|audit|diff|log|notes|review|fix|impl|prep)\.md$"),
-    re.compile(r"^04(?:r)?-.*\.md$"),
+    re.compile(r"^0[23][a-z]?-.*-(?:report|audit|diff|log|notes|review|fix|impl|prep|merge|build|plan)\.md$"),
+    re.compile(r"^04(?:r)?[a-z]?-.*\.md$"),
     re.compile(r"^05[a-z]?-.*\.md$"),
     re.compile(r"^06[a-z]?-.*\.md$"),
     re.compile(r"^07-(?:prep|device|fix|impl|review|edge)-.*\.md$"),
@@ -258,25 +259,46 @@ def _inspect_run_scratch_entries(
     return items
 
 
+def _is_protected_by_meta(entry_path: Path, protected_paths: set[Path]) -> bool:
+    if not protected_paths:
+        return False
+    try:
+        res = entry_path.resolve()
+    except OSError:
+        res = entry_path
+    res_prefix = str(res) + os.sep
+    for prot in protected_paths:
+        if prot == res or str(prot).startswith(res_prefix):
+            return True
+    return False
+
+
 def _plan_scratch_prune(
     entries: List[Dict[str, Any]],
     *,
     keep_latest: int,
     min_age_hours: float,
     heavy_threshold_bytes: Optional[int] = None,
+    protected_paths: Optional[set[Path]] = None,
 ) -> List[Dict[str, Any]]:
     """Select superseded heavy build-copy entries under `/tmp/rd-scratch/<run_id>/` to prune safely.
 
     Only considers entries >= `heavy_threshold_bytes` (so lightweight logs/QA evidence stay untouched),
-    always preserves at least `max(1, keep_latest)` most recently modified heavy entries, and skips
-    any entry modified within `min_age_hours`.
+    always preserves at least `max(1, keep_latest)` most recently modified heavy entries, protects any
+    entry matching or containing a path referenced by `meta.json`, and skips entries modified within
+    `min_age_hours`.
     """
     keep = max(1, keep_latest)
     threshold = HEAVY_SCRATCH_PRUNE_BYTES if heavy_threshold_bytes is None else max(0, heavy_threshold_bytes)
+    prot = protected_paths or set()
     heavy = [e for e in entries if e["size_bytes"] >= threshold]
     heavy.sort(key=lambda e: e["newest_mtime"], reverse=True)
     candidates = heavy[keep:]
-    return [e for e in candidates if e["age_hours"] >= max(0.0, min_age_hours)]
+    return [
+        e for e in candidates
+        if e["age_hours"] >= max(0.0, min_age_hours)
+        and not _is_protected_by_meta(Path(e["path"]), prot)
+    ]
 
 
 def _collect_meta_referenced_files(meta: Optional[Dict[str, Any]]) -> set[Path]:
@@ -298,7 +320,7 @@ def _collect_meta_referenced_files(meta: Optional[Dict[str, Any]]) -> set[Path]:
                 return
             try:
                 p = Path(raw).expanduser()
-                if p.is_file():
+                if p.is_file() or (p.is_dir() and p.suffix.lower() in SCRATCH_ARTIFACT_BUNDLE_EXTENSIONS):
                     found.add(p.resolve())
             except OSError:
                 pass
@@ -333,23 +355,41 @@ def _inspect_run_scratch_artifacts(
     for root, dirs, files in os.walk(run_scratch, followlinks=False):
         root_path = Path(root)
         rel_depth = len(root_path.parts) - base_depth
-        if rel_depth >= 3:
-            dirs[:] = []
-        else:
-            kept: List[str] = []
-            for d in sorted(dirs):
-                if d.startswith(".") or d in SCRATCH_ARTIFACT_SKIP_DIRS:
+        kept: List[str] = []
+        for d in sorted(dirs):
+            if d.startswith(".") or d in SCRATCH_ARTIFACT_SKIP_DIRS:
+                continue
+            dp = root_path / d
+            if dp.is_symlink():
+                continue
+            try:
+                res_dp = dp.resolve()
+                if res_dp in skip_resolved:
                     continue
-                dp = root_path / d
-                if dp.is_symlink():
-                    continue
-                try:
-                    if dp.resolve() in skip_resolved:
-                        continue
-                except OSError:
-                    continue
+            except OSError:
+                continue
+            if dp.suffix.lower() in SCRATCH_ARTIFACT_BUNDLE_EXTENSIONS:
+                if _is_within_jail(dp, jail_root):
+                    sz, cnt = _path_size_and_count(dp)
+                    if sz >= threshold:
+                        newest = _dir_newest_mtime(dp)
+                        age_hours = round(max(0.0, (now - newest) / 3600.0), 2) if newest else 0.0
+                        items.append({
+                            "name": d,
+                            "rel_path": str(dp.relative_to(run_scratch)),
+                            "path": str(res_dp),
+                            "size_bytes": sz,
+                            "size_mb": round(sz / (1024 * 1024), 2),
+                            "mtime": newest,
+                            "age_hours": age_hours,
+                            "file_count": cnt,
+                            "is_bundle": True,
+                            "referenced_in_meta": res_dp in protected_resolved,
+                        })
+                continue
+            if rel_depth < 3:
                 kept.append(d)
-            dirs[:] = kept
+        dirs[:] = kept
 
         for name in sorted(files):
             fp = root_path / name
@@ -437,7 +477,7 @@ def _dir_has_extracted_images(parent_dir: Path, *, exclude_name: str) -> bool:
     return False
 
 
-def _find_evidence_xcresult_bundles(run_dir: Path) -> List[Dict[str, Any]]:
+def _find_evidence_xcresult_bundles(run_dir: Path, *, limit: Optional[int] = 10) -> List[Dict[str, Any]]:
     """Locate raw `.xcresult` bundles mistakenly stored under `evidence/`."""
     ev_dir = run_dir / "evidence"
     if not ev_dir.is_dir() or ev_dir.is_symlink():
@@ -464,7 +504,7 @@ def _find_evidence_xcresult_bundles(run_dir: Path) -> List[Dict[str, Any]]:
             keep_dirs.append(d)
         dirs[:] = keep_dirs
     found.sort(key=lambda x: x["size_bytes"], reverse=True)
-    return found[:10]
+    return found if limit is None else found[:limit]
 
 
 def _find_oversized_files(run_dir: Path) -> List[Dict[str, Any]]:
@@ -725,6 +765,7 @@ def cleanup_run_dir(
             scratch_entries,
             keep_latest=prune_scratch_keep,
             min_age_hours=prune_scratch_min_age_hours,
+            protected_paths=meta_ref_files,
         ):
             resolved_p = Path(item["path"]).resolve()
             pruned_dir_paths.add(resolved_p)
@@ -768,11 +809,11 @@ def cleanup_run_dir(
                 "path": resolved_p,
                 "rel_path": art["path"],
                 "size_bytes": art["size_bytes"],
-                "file_count": 1,
+                "file_count": art.get("file_count", 1),
             })
 
     # 3. Inspect Layer-3 process docs/traces & run's own scratch dir when `--stage7` is requested
-    evidence_xcresults = _find_evidence_xcresult_bundles(run_dir)
+    evidence_xcresults = _find_evidence_xcresult_bundles(run_dir, limit=None)
     if stage7 and not maintenance_only:
         if stage not in TERMINAL_STAGES and not force:
             warnings.append(
@@ -871,14 +912,15 @@ def cleanup_run_dir(
             "re-run with --clean-build-caches --apply or run combo_workspace.py cleanup when safe."
         )
 
-    remaining_xcresults = [
+    all_remaining_xcresults = [
         {k: v for k, v in b.items() if k != "abs_path"}
-        for b in (_find_evidence_xcresult_bundles(run_dir) if apply else evidence_xcresults)
+        for b in (_find_evidence_xcresult_bundles(run_dir, limit=None) if apply else evidence_xcresults)
     ]
-    if remaining_xcresults and not (stage7 and not maintenance_only and (stage in TERMINAL_STAGES or force) and not apply):
-        total_xc_mb = round(sum(b["size_bytes"] for b in remaining_xcresults) / (1024 * 1024), 2)
+    remaining_xcresults = all_remaining_xcresults[:10]
+    if all_remaining_xcresults and not (stage7 and not maintenance_only and (stage in TERMINAL_STAGES or force) and not apply):
+        total_xc_mb = round(sum(b["size_bytes"] for b in all_remaining_xcresults) / (1024 * 1024), 2)
         warnings.append(
-            f"Raw .xcresult bundle(s) inside evidence/ ({total_xc_mb} MB across {len(remaining_xcresults)} bundle(s)); "
+            f"Raw .xcresult bundle(s) inside evidence/ ({total_xc_mb} MB across {len(all_remaining_xcresults)} bundle(s)); "
             "keep raw xcresult in /tmp/rd-scratch/<run_id>/ and retain only extracted screenshots in evidence/."
         )
 
@@ -976,6 +1018,7 @@ def _audit_scratch_jail(
                         children,
                         keep_latest=prune_scratch_keep,
                         min_age_hours=prune_scratch_min_age_hours,
+                        protected_paths=ref_map.get(entry.name, set()),
                     )
                     for cand in prunable_subdirs:
                         skip_dirs.add(Path(cand["path"]).resolve())

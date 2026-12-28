@@ -746,6 +746,96 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue(fresh_stray.exists())
             self.assertTrue((unmatched_dir / "keep.txt").exists())
 
+    def test_stage7_reclaims_all_xcresults_beyond_10_and_multi_module_docs_and_prunes_app_bundles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "state"
+            jail = Path(tmp) / "rd-scratch"
+            jail.mkdir(parents=True)
+            run_dir = root / "20261228-multi-module-ios"
+            ev_ios = run_dir / "evidence" / "ios" / "v7"
+            ev_ios.mkdir(parents=True)
+            (ev_ios / "01-home.png").write_bytes(b"png")
+
+            # Create 14 redundant .xcresult bundles (exceeds previous [:10] truncation cap)
+            for idx in range(14):
+                xc = ev_ios / f"ios-qa-{idx:02d}.xcresult" / "Data"
+                xc.mkdir(parents=True)
+                (xc / "blob").write_bytes(b"x" * 1024)
+
+            # Multi-module process docs that previously leaked past Stage 7 patterns
+            for doc in (
+                "01-ohos-port-plan.md",
+                "03a-flutter-merge.md",
+                "03d-ohos-port-build.md",
+                "04a-flutter-merge.md",
+                "04ra-review-flutter-ohos.md",
+                "04rb-review-android-ios.md",
+            ):
+                (run_dir / doc).write_text("# process\n", encoding="utf-8")
+            (run_dir / "01-requirement-spec.md").write_text("# spec\n", encoding="utf-8")
+            (run_dir / "06-summary.md").write_text("# summary\n", encoding="utf-8")
+
+            # Stacked macOS .app bundles inside /tmp/rd-scratch/<run_id>/
+            run_scratch = jail / run_dir.name
+            run_scratch.mkdir(parents=True)
+            old_ts = time.time() - 3 * 3600
+            mid_ts = time.time() - 2 * 3600
+            new_ts = time.time() - 10
+
+            def _make_app(name: str, mtime: float, size_mb: int = 52) -> Path:
+                app = run_scratch / name
+                app.mkdir(parents=True)
+                bin_f = app / "AppBin"
+                bin_f.write_bytes(b"A" * (size_mb * 1024 * 1024))
+                os.utime(bin_f, (mtime, mtime))
+                os.utime(app, (mtime, mtime))
+                return app
+
+            old_app = _make_app("candidate-ios-qa-v5.app", old_ts, size_mb=52)
+            # >100MB meta-referenced .app (must be protected from BOTH dir-prune and artifact-prune!)
+            ref_app = _make_app("candidate-ios-prod-v5.app", mid_ts, size_mb=105)
+            new_app = _make_app("candidate-ios-qa-v7.app", new_ts, size_mb=52)
+
+            (run_dir / "meta.json").write_text(
+                json.dumps({
+                    "current_stage": "gate4_pending",
+                    "temp_paths": [str(run_scratch)],
+                    "artifacts": {"ios_prod": {"path": str(ref_app)}},
+                }),
+                encoding="utf-8",
+            )
+
+            # Active run prune must delete superseded old_app while preserving newest new_app and meta-referenced ref_app
+            pruned = cleanup_run.cleanup_run_dir(
+                run_dir,
+                apply=True,
+                prune_scratch_keep=1,
+                prune_scratch_min_age_hours=1.0,
+                jail_root=jail,
+            )
+            self.assertFalse(old_app.exists(), pruned)
+            self.assertTrue(ref_app.exists(), "meta-referenced .app bundle must be protected")
+            self.assertTrue(new_app.exists(), "newest .app bundle must be protected")
+
+            # Now close run and run Stage 7 cleanup: ALL 14 .xcresult + all multi-module process docs must be removed
+            meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+            meta["current_stage"] = "completed"
+            (run_dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+            done = cleanup_run.cleanup_run_dir(run_dir, apply=True, stage7=True, jail_root=jail)
+            self.assertEqual(list(ev_ios.glob("*.xcresult")), [], done)
+            self.assertTrue((ev_ios / "01-home.png").exists())
+            for doc in (
+                "01-ohos-port-plan.md",
+                "03a-flutter-merge.md",
+                "03d-ohos-port-build.md",
+                "04a-flutter-merge.md",
+                "04ra-review-flutter-ohos.md",
+                "04rb-review-android-ios.md",
+            ):
+                self.assertFalse((run_dir / doc).exists(), f"{doc} should be cleaned at Stage 7")
+            self.assertTrue((run_dir / "01-requirement-spec.md").exists())
+            self.assertTrue((run_dir / "06-summary.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
