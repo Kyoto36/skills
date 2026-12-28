@@ -34,15 +34,39 @@ adb -s "$QA_SERIAL" pull "$QA_INSTALLED_BASE" "$QA_PRIVATE_DIR/installed-base.ap
 
 从正常入口启动目标用户下的 App，核实当前前台包名与候选包一致（防同桌标多变体混淆）。安装成功仅代表装包完成，必须到达目标业务页才开始功能验收。
 
-## 会话、业务数据与界面证据
+## 会话、安全输入与防锁号纪律（必守）
 
-- 优先复用获授权测试会话；若未登录且登录在范围内，通过正常 App 登录流用测试账号登录，或请操作者完成凭据/MFA。严禁将密码、Token 写入命令参数、脚本、剪贴板、UI 树、截图或报告，也不得复制他人会话或篡改鉴权状态绕过登录。
+- **上机前先过包体检与登录态复用检查**：抢 `android` 锁前先执行：
+  ```sh
+  python3 ~/.agents/skills/mobile-device-qa/scripts/qa_preflight_pkg.py \
+    --platform android --pkg "$QA_APK" --serial "$QA_SERIAL"
+  python3 ~/.agents/skills/mobile-device-qa/scripts/android_qa_helper.py \
+    --serial "$QA_SERIAL" installed-packages --filter xteink
+  ```
+  优先复用手机上**已登录的既有包名**做 `install -r` 原位覆盖；切勿无故装入全新包名的空白变体导致被迫重新登录。
+- **严禁盲点硬编码坐标、严禁裸用 `adb shell input text` 输密码或特殊字符**：
+  - 裸 `adb shell input text "$pw"` 会被 Android 端 `/system/bin/sh` 二次解析截断特殊符号（如 `!@#$&*()`），还会被 `PinyinIME` 中文输入法吞字；同时禁止写 `for i in $(seq 1 40)` 逐个发 `keyevent 67` 或用 `keyevent 59; keyevent 8` 伪造组合键。
+  - 统一使用 `scripts/android_qa_helper.py`（自动 `uiautomator` 解析精确 `bounds`、校验 `focused="true"`、单次批量清空、自动暂切中文输入法并恢复、可选 `ADBKeyBoard` Base64 无损 UTF-8 注入、并**在点击登录前先校验输入长度**）：
+    ```sh
+    # 1. 定位元素并点击（严禁盲猜坐标）
+    python3 ~/.agents/skills/mobile-device-qa/scripts/android_qa_helper.py \
+      --serial "$QA_SERIAL" tap --id etPhoneNumber --expect-focus
+
+    # 2. 输入账号（普通文本）
+    python3 ~/.agents/skills/mobile-device-qa/scripts/android_qa_helper.py \
+      --serial "$QA_SERIAL" input --id etPhoneNumber --value "<account>"
+
+    # 3. 从 macOS Keychain 内存直读输入密码（严禁明文上命令行/日志；提交前自动校验长度）
+    python3 ~/.agents/skills/mobile-device-qa/scripts/android_qa_helper.py \
+      --serial "$QA_SERIAL" input --id etPassword \
+      --keychain-service xteink-qa-account-cn --keychain-account 18772570449
+    ```
+- **防锁号熔断纪律**：
+  - 严格区分环境与账号：国内服仅允许使用 `xteink-qa-account-cn`，海外服仅允许使用 `xteink-qa-account-intl`，**严禁跨区混试**。
+  - `android_qa_helper.py input` 若回报 `ok: false`（如 `password_length_mismatch` 或 `target_failed_to_focus`），**禁止点击登录按钮**，先排查焦点或输入法。
+  - **登录一旦返回 1 次 HTTP 400 / 密码错误，立刻停手**检查 `logcat` 请求环境与报错码，**严禁连试 2~3 次触发风控临时锁号**。
 - 业务造数走隔离测试账号或获批测试数据集，通过 App 或指定测试环境业务接口创建、核验并清理，留存记录 ID 以便恢复。禁止污染生产数据或个人内容。
-- 从可见入口操作并核对前后状态，优先使用稳定选择器（`resource-id`、无障碍描述或文案）；控件树缺失或涉视觉渲染时结合截图定位与核验，必要时同时抓取过渡前后的稳态图。本地 OCR 仅作辅助，裁切、换行与遮挡以原图为准。
-
-```sh
-adb -s "$QA_SERIAL" exec-out screencap -p > "$QA_PRIVATE_DIR/acceptance-state.png"
-```
+- 截图统一走 `android_qa_helper.py --serial "$QA_SERIAL" screenshot --out "$QA_PRIVATE_DIR/acceptance-state.png"`（或 `adb -s "$QA_SERIAL" exec-out screencap -p`）；本地 OCR 仅作辅助，裁切、换行与遮挡以原图为准。
 
 对外分享截图与 UI 树前先脱敏（裁剪或遮盖账号、个人内容、系统通知等无关信息），避开登录输入页与受保护页面。每条用例记录机型、系统版本、构建信息、环境、语言、会话状态、实操步骤、结果与安全证据路径；区分加载骨架、正常空态与异常报错；将真机、模拟器与宿主机单测结果分列。
 

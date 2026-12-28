@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Unit tests for mobile-device-qa helper scripts (android, ios, ohos, preflight_pkg)."""
+
+from __future__ import annotations
+
+import json
+import plistlib
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1]
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import android_qa_helper
+import ios_qa_helper
+import ohos_qa_helper
+import qa_preflight_pkg
+
+
+class AndroidHelperTests(unittest.TestCase):
+    def test_parse_ui_nodes_and_filter_suffix_id(self) -> None:
+        xml = (
+            'UI hierchary dumped to: /sdcard/qa_window_dump.xml\n'
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<hierarchy rotation="0">'
+            '<node index="0" text="18712345678" resource-id="com.xteink.xtplushpaper.debug:id/etPhoneNumber" '
+            'class="android.widget.EditText" package="com.xteink.xtplushpaper.debug" content-desc="" '
+            'clickable="true" enabled="true" focused="true" password="false" bounds="[100,700][900,820]" />'
+            '<node index="1" text="••••••••" resource-id="com.xteink.xtplushpaper.debug:id/etPassword" '
+            'class="android.widget.EditText" package="com.xteink.xtplushpaper.debug" content-desc="密码" '
+            'clickable="true" enabled="true" focused="false" password="true" bounds="[100,900][900,1020]" />'
+            '</hierarchy>'
+        )
+        nodes = android_qa_helper.parse_ui_nodes(xml)
+        self.assertEqual(len(nodes), 2)
+        pwd_matches = android_qa_helper.filter_nodes(nodes, res_id="etPassword")
+        self.assertEqual(len(pwd_matches), 1)
+        self.assertEqual(pwd_matches[0]["center"], [500, 960])
+        self.assertTrue(pwd_matches[0]["password"])
+        summary = android_qa_helper._safe_node_summary(pwd_matches[0])
+        self.assertEqual(summary["text"], "<REDACTED>")
+        self.assertEqual(summary["text_len"], 8)
+
+    def test_remote_input_shell_quoting_preserves_special_chars_and_percent_s(self) -> None:
+        # Special chars that previously broke naked `adb shell input text`
+        secret = "Aa!@#$%^&*()_+-=;%s end"
+        cmd = android_qa_helper.build_remote_input_shell_cmd(secret)
+        # Must split space into keyevent 62 and split literal `%s` so Android won't turn it into space
+        self.assertIn("input keyevent 62", cmd)
+        self.assertNotIn("%s", cmd)
+        # Verify shlex-quoted parts safely survive POSIX /bin/sh roundtrip
+        parts = [p.strip() for p in cmd.split(" && ")]
+        reconstructed = []
+        for p in parts:
+            if p == "input keyevent 62":
+                reconstructed.append(" ")
+            else:
+                self.assertTrue(p.startswith("input text "))
+                arg = p[len("input text "):]
+                out = subprocess.check_output(["/bin/sh", "-c", f"printf '%s' {arg}"], text=True)
+                reconstructed.append(out)
+        self.assertEqual("".join(reconstructed), secret)
+
+
+class OhosHelperTests(unittest.TestCase):
+    def test_flatten_and_filter_layout_json(self) -> None:
+        tree = {
+            "attributes": {"bounds": "[0,0][1084,2412]", "type": "root"},
+            "children": [
+                {
+                    "attributes": {
+                        "id": "btn_login",
+                        "text": "登录",
+                        "description": "登录按钮",
+                        "type": "Button",
+                        "clickable": "true",
+                        "bounds": "[100,1200][984,1320]",
+                    },
+                    "children": [],
+                }
+            ],
+        }
+        nodes = ohos_qa_helper.flatten_layout(tree)
+        self.assertEqual(len(nodes), 2)
+        m = ohos_qa_helper.filter_nodes(nodes, text="登录")
+        self.assertEqual(len(m), 1)
+        self.assertEqual(m[0]["center"], [542, 1260])
+
+
+class IosHelperTests(unittest.TestCase):
+    def test_write_runner_and_xctestrun_env_injection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proj = ios_qa_helper.write_runner_project(root / "runner", "TEAM123", "com.example.runner")
+            pbx = (proj / "project.pbxproj").read_text(encoding="utf-8")
+            self.assertIn('productType = "com.apple.product-type.bundle.ui-testing";', pbx)
+            self.assertIn("USES_XCTRUNNER = YES;", pbx)
+            self.assertIn("DEVELOPMENT_TEAM = TEAM123;", pbx)
+            self.assertIn("PRODUCT_BUNDLE_IDENTIFIER = com.example.runner;", pbx)
+            self.assertNotIn("TEST_TARGET_NAME", pbx)
+
+            # Test .xctestrun v2 plist env injection with strict 0600 permissions
+            orig = root / "sample.xctestrun"
+            dst = root / ".injected.xctestrun"
+            with orig.open("wb") as fh:
+                plistlib.dump({
+                    "FormatVersion": 2,
+                    "TestConfigurations": [{"Name": "Default", "TestTargets": [{"BlueprintName": "DeviceQARunnerUITests"}]}],
+                }, fh)
+            ios_qa_helper._inject_env_into_xctestrun(orig, {"QA_PLAN_B64": "abc", "QA_SECRET_1": "s3cr3t"}, dst)
+            self.assertEqual(dst.stat().st_mode & 0o777, 0o600)
+            patched = plistlib.loads(dst.read_bytes())
+            ev = patched["TestConfigurations"][0]["TestTargets"][0]["EnvironmentVariables"]
+            self.assertEqual(ev["QA_PLAN_B64"], "abc")
+            self.assertEqual(ev["QA_SECRET_1"], "s3cr3t")
+
+
+class PreflightPkgTests(unittest.TestCase):
+    def test_ohos_preflight_blocks_unsigned_and_accepts_signed_marker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            unsigned = root / "entry-default-unsigned.hap"
+            with zipfile.ZipFile(unsigned, "w") as zf:
+                zf.writestr("module.json", json.dumps({"app": {"bundleName": "com.xteink.hm", "versionName": "2.8.2", "versionCode": 100}}))
+            res_bad = qa_preflight_pkg.check_ohos_hap(unsigned)
+            self.assertFalse(res_bad["ok"])
+            self.assertTrue(any("Unsigned HAP" in e for e in res_bad["errors"]))
+
+            signed = root / "entry-default-signed.hap"
+            with zipfile.ZipFile(signed, "w") as zf:
+                zf.writestr("module.json", json.dumps({"app": {"bundleName": "com.xteink.hm", "versionName": "2.8.2", "versionCode": 100}}))
+            with signed.open("ab") as fh:
+                fh.write(b"OpenHarmony-test-sig")
+            res_ok = qa_preflight_pkg.check_ohos_hap(signed, expected_bundle_name="com.xteink.hm")
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertEqual(res_ok["bundle_name"], "com.xteink.hm")
+
+            res_wrong = qa_preflight_pkg.check_ohos_hap(signed, expected_bundle_name="com.other.app")
+            self.assertFalse(res_wrong["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

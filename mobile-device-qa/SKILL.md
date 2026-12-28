@@ -1,18 +1,22 @@
 ---
 name: mobile-device-qa
-description: Build, install, and verify authorized mobile app candidates on Android, iPhone, and HarmonyOS. Use for unattended physical-device testing, Release iPhone XCUITest, multilingual visual regression, screenshot evidence, or restoring a device after an isolated fixture.
+description: Build, install, and verify authorized mobile app and e-ink firmware candidates on Android, iPhone, HarmonyOS, and X4 Pro. Use for unattended physical-device testing, Release iPhone XCUITest, X4 Pro USB serial automation and framebuffer capture, multilingual visual regression, screenshot evidence, or restoring a device after an isolated fixture.
 ---
 
-# 三端真机自动化
+# 多端真机自动化
 
 先确认平台、环境、构建模式、用例、设备和允许的业务动作。沿用用户授权的测试账号与普通业务入口。登录会话可复用时保持会话。需要系统弹窗、解锁或配对时先用现有自助能力处理已授权步骤，只在确实依赖设备操作者时停下。凭据从本机秘密存储或项目已有安全输入通道传入，不写到命令日志、结果附件和产物。接口验证走获授权的业务入口。
 
-## 选择平台流程
+## 选择平台流程与标准工具脚手架
 
-- Android：Gradle 变体、ADB 覆盖安装、无障碍树和原图、临时密度与字号。见 [Android](references/android.md)。
-- iPhone：签名 Release 主应用、独立 USB XCUITest Runner、截图断言与普通启动恢复。见 [iPhone](references/ios.md)。
-- HarmonyOS：Flutter/DevEco 签名 HAP、HDC 截图、隔离夹具及恢复普通包。见 [HarmonyOS](references/harmony.md)。
-- 跨端文字或卡片对齐：用 [视觉验收](references/visual-evidence.md) 核对真实像素、末字、行数及卡片边界。
+所有平台**优先调用本 Skill 内置脚本**（`scripts/`），严禁反复手拼裸 `adb shell input text` 输密码、盲猜硬编码坐标、或每次从零手搓临时 iOS `.pbxproj`：
+
+- **全端上机前包体检（抢锁前必跑）**：`python3 <skill_dir>/scripts/qa_preflight_pkg.py --platform <android|ios|ohos> --pkg <产物路径>`，确认离线包已产出、已签名非 unsigned、包名与待复用登录态匹配后再抢真机锁，消灭白占真机。
+- **Android**：Gradle 变体、ADB 覆盖安装、`scripts/android_qa_helper.py`（`uiautomator` 精确焦点点击 + Keychain/stdin 无损防乱码输入 + 长度校验 + 登录单次失败即熔断）。见 [Android](references/android.md)。
+- **iPhone**：签名 Release 主应用、**常驻预签名 `DeviceQARunner` + `scripts/ios_qa_helper.py`**（`preflight-worktree` 补齐 Pods/Flutter + JSON 计划驱动 `test-without-building` 秒级执行与命名 PNG 导出）。见 [iPhone](references/ios.md)。
+- **HarmonyOS**：Flutter/DevEco 签名 HAP、`scripts/ohos_qa_helper.py`（`dumpLayout` 文本/ID 定位点击、安全输入、原子截图）、隔离夹具及恢复普通包。见 [HarmonyOS](references/harmony.md)。
+- **X4 Pro（墨水屏固件）**：DEV + AUTOMATION 固件、USB Serial/JTAG 被动串口独占、`@FWTEST` 协议与 `run.py` 脚本、`fw dump 1` 帧缓冲抓图及设置恢复。见 [X4 Pro](references/x4-pro.md)。
+- **跨端文字或卡片对齐**：用 [视觉验收](references/visual-evidence.md) 核对真实像素、末字、行数及卡片边界。
 
 ## 从候选包到证据
 
@@ -22,4 +26,12 @@ description: Build, install, and verify authorized mobile app candidates on Andr
 4. 保存原图、测试结果、必要的输出和候选身份。以失败断言、实际截图或原始结果验证状态。视觉问题至少核对真实文字或像素布局，有必要时同时看无障碍树。报告应给出可直接打开的截图链接；需长期留存的原图写入独立证据目录（如三司会审下的 `<run_dir>/evidence/`），不要放在会被收尾清理的临时目录（如 `_tmp/`）。
 5. 恢复临时改过的设备语言、系统字号、显示密度及普通测试包，并回读启动和设置。按授权、设备占用和真实阻塞决定是否重试。常规测试异常先诊断和安全恢复。
 
-多手机并行时，每台手机有一个操作者，构建与验收可并行。需要临时夹具时，准备可回装的普通包再装夹具。只有实测环境和候选身份匹配时才沿用证据。
+## 并发占机与设备锁
+
+多任务共用一套测试机时，按单台设备（`android` / `ios` / `ohos` / `x4_pro` / `ble`）互斥占机；编码、单测、模拟器和离线编包全并行，绝不在持锁期间做长耗时编译或代码分析。需要临时夹具时，先准备可回装的普通包再装夹具；只有实测环境和候选身份匹配时才沿用证据。
+
+- 操作任何物理真机（安装、截屏、改系统语言/设置、UI 自动化、X4 Pro 串口控制）前，先通过 `~/.local/state/requirement-delivery/scripts/device_lock.py` 抢对应平台锁：
+  - `acquire --platform <android|ios|ohos|x4_pro|ble> --owner '<唯一标识>' --purpose '<本次用途>' --ttl 15`
+  - 若返回 `2`（被占用）：**禁止覆盖装包或操作该设备**；先离线完成构建/单测/模拟器验证，并执行 `enqueue --platform <...> --owner '<唯一标识>' --priority <p0|short|normal> --purpose '<用途>'` 入队等待，待释放后再上机。
+  - 若锁过期（`[EXPIRED]`），先核实原占用进程已结束再用 `--reclaim-expired` 回收，严禁盲目强抢仍在跑的任务。
+- 无论通过或失败，结束真机操作并完成第 5 步设备状态恢复后，立即执行 `release --platform <...> --owner '<唯一标识>' --restored-note '<已恢复项>'` 释放锁；若输出包含 `next_waiter` 且具备 `chat`，及时通知下一位继续上机。

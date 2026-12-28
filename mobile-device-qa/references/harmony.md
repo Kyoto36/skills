@@ -28,9 +28,26 @@ hdc -t "$DEVICE" shell "hidumper -s WindowManagerService -a '-a'"   > "$EVIDENCE
 
 自动化启动后，在短时限内轮询窗口状态或已知页面控件。用 `Focus window` 对应的窗口 ID 和进程身份确认目标应用获得前台焦点，再在布局树或截图中确认预期页面。安装成功、`aa start` 返回成功、进程存在和应用界面真正可见是不同的证据。遇到启动崩溃、锁屏、权限弹窗或仍在加载时，保存当前画面和目标应用相关日志，按实际状态处理。可用的 SDK 上，`aa start -W` 可辅助诊断启动耗时。 [Ability Assistant](https://developer.huawei.com/consumer/en/doc/HarmonyOS-Guides/aa-tool/) · [窗口诊断](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/window-log-faqs/)
 
-## 实际屏幕与交互证据
+## 实际屏幕与交互证据（优先用 `ohos_qa_helper.py` 布局定位）
 
-为每轮设置唯一的 `RUN_TAG`，只使用字母、数字、点、下划线和短横线。截图和树在同一可见页面、同一状态采集。若工具版本不支持相应参数，以目标设备的 `uitest help` 为准。
+抢 `ohos` 锁前先跑包体检，确认 HAP 已签名（非 `unsigned`）且 `bundleName` 正确：
+```sh
+python3 ~/.agents/skills/mobile-device-qa/scripts/qa_preflight_pkg.py --platform ohos --pkg "$HAP"
+```
+
+真机交互优先调用 `scripts/ohos_qa_helper.py`（自动拉取 `dumpLayout` JSON 按 `text`/`id`/`description` 解析精确中心坐标点击、自动清理设备端 `/data/local/tmp` 临时文件，告别手拼易点歪的硬编码坐标）：
+```sh
+# 查前台焦点窗口
+python3 ~/.agents/skills/mobile-device-qa/scripts/ohos_qa_helper.py --target "$DEVICE" window
+# 按文本/ID 定位并点击
+python3 ~/.agents/skills/mobile-device-qa/scripts/ohos_qa_helper.py --target "$DEVICE" tap --text "设备"
+# 安全输入（支持 --stdin / --keychain-service，零密码上命令行）
+python3 ~/.agents/skills/mobile-device-qa/scripts/ohos_qa_helper.py --target "$DEVICE" input --type TextInput --keychain-service xteink-qa-account-cn --keychain-account 18772570449
+# 原子截图并清理远端临时图
+python3 ~/.agents/skills/mobile-device-qa/scripts/ohos_qa_helper.py --target "$DEVICE" screenshot --out "$EVIDENCE/screen.png"
+```
+
+以下底层 `uitest` 命令作自定义排查兜底：为每轮设置唯一的 `RUN_TAG`，只使用字母、数字、点、下划线和短横线。截图和树在同一可见页面、同一状态采集。若工具版本不支持相应参数，以目标设备的 `uitest help` 为准。
 
 ```sh
 REMOTE_SCREEN="/data/local/tmp/qa-${RUN_TAG}.png"

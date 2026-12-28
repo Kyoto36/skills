@@ -1,10 +1,34 @@
 # iOS 真机自动化
 
-## 选路径与准备
+## 选路径与准备（常驻预签名底座优先）
 
-- **唯一默认驱动路径（USB 优先）**：iPhone 真机自动化一律优先走 **USB + 独立签名 XCUITest Runner（`xcodebuild test-without-building`）**，**严禁依赖需要 Wi-Fi 的 iPhone 镜像（iPhone Mirroring）**，避免主机关闭 Wi-Fi 时阻塞验收。
-- 有可复用的真机 UI Test scheme 时，先确认 Test action 包含所需用例，并核对它将测试哪个 App 构建。若必须验证已签名的 Release，且现有 scheme 会构建或安装另一个版本，使用独立 XCTest runner 控制已安装的候选包。模拟器、投屏和仅启动 App 不能代替真机交互证据。
-- 用 `xcrun devicectl list devices` 找已配对的 iPhone，再用 `xcodebuild -project "$qa_runner_project" -scheme "$qa_runner_scheme" -showdestinations` 确认 Xcode 的真机 destination。两条命令返回的设备标识可能不同，分别记录。设备应保持可连接，并提前完成信任、解锁及 Developer Mode 等一次性设置。出现系统级确认时保留错误和当前阶段，确认完成后继续跑剩余步骤。 [Apple 的设备配对说明](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub) · [Developer Mode 设置](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+- **唯一默认驱动路径（USB + 常驻预签名 `DeviceQARunner`）**：iPhone 真机自动化一律优先走 **USB + `scripts/ios_qa_helper.py` 托管的常驻预签名 `DeviceQARunner`**（位于 `~/.local/state/mobile-device-qa/ios-runner/`），**严禁每轮在 `/tmp` 从零手搓临时 `.pbxproj` 踩签名和语法坑**，也**严禁依赖需要 Wi-Fi 的 iPhone 镜像（iPhone Mirroring）**。
+- **Worktree 构包前必跑预检（防 `Pods/` 与 `Flutter.h` 缺失）**：在 Orca `new-child` 隔离 Worktree 构建或跑 iOS 单测前，先执行：
+  ```bash
+  python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py preflight-worktree \
+    --project-dir "$QA_IOS_DIR" --fix-pods
+  ```
+  自动校验 `../flutter_module` 连通性并从基准目录秒级复用匹配的 `Pods/`（或执行 `pod install --no-repo-update`），同时输出已连接真机的 `core_id` / `udid` 与具体可用的模拟器 UDID（**严禁传 `Any iOS Simulator Device` 执行 `xcodebuild test`**）。
+- **抢 `ios` 锁前先过包体检**：
+  ```bash
+  python3 ~/.agents/skills/mobile-device-qa/scripts/qa_preflight_pkg.py \
+    --platform ios --pkg "$qa_app" --udid "$qa_device_xcode_id"
+  ```
+  确认 `codesign --verify --deep --strict` 通过且 `embedded.mobileprovision` 已包含目标真机 UDID，再抢锁安装。
+- **90% 场景免写 Swift，直接用 JSON 计划走 `test-without-building` 秒级执行**：
+  ```bash
+  # 仅首次或 Runner 源码更新时预构一次（离线可做，不占真机）
+  python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py init-runner
+
+  # 持锁上机：直接按 JSON 动作清单驱动（支持 launch/activate/wait/tap_element/tap_norm/swipe_norm/type_text/screenshot/dump_tree/assert_exists）
+  # 密码通过 --secret1-keychain 'service:account' 经临时 0600 xctestrun 内存注入 QA_SECRET_1，零明文落盘
+  python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py run \
+    --plan "$qa_artifacts/plan.json" \
+    --out-dir "$EVIDENCE_DIR/ios" \
+    --bundle-id "$qa_app_id" \
+    --restore-relaunch
+  ```
+  脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，**默认自动删除臃肿的原始 `.xcresult` 包**（需要排障时再加 `--keep-xcresult`）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
 - 准备有权使用的测试会话。验证账号内页面时优先保留当前登录，不卸载候选 App；正常覆盖要求兼容的签名和应用身份。签名、配对或启动前置条件缺失时，按实际错误定位，避免把结果归为产品失败。
 
 ## 构建并覆盖安装 Release 候选
