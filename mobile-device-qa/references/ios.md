@@ -28,12 +28,12 @@
     --bundle-id "$qa_app_id" \
     --restore-relaunch
   ```
-  脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，**默认自动删除臃肿的原始 `.xcresult` 包**（需要排障时再加 `--keep-xcresult`）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
+  脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，**默认自动删除臃肿的原始 `.xcresult` 包**（需要排障留存时传 `--xcresult-dir /tmp/rd-scratch/<run_id>/xcresult`，**严禁把 `.xcresult` 塞进 `evidence/`**）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
 - 准备有权使用的测试会话。验证账号内页面时优先保留当前登录，不卸载候选 App；正常覆盖要求兼容的签名和应用身份。签名、配对或启动前置条件缺失时，按实际错误定位，避免把结果归为产品失败。
 
 ## 构建并覆盖安装 Release 候选
 
-在 Bash 或 Zsh 中用实际值替换示例。`Release` 只代表编译配置，应另外从项目已认可的配置确认测试环境。已有可安装的签名 `.app` 时可跳过构建，直接验证、记录和安装。独立测试产物应放在项目工作区之外。
+在 Bash 或 Zsh 中用实际值替换示例。`Release` 只代表编译配置，应另外从项目已认可的配置确认测试环境。已有可安装的签名 `.app` 时可跳过构建，直接验证、记录和安装。独立测试产物应放在项目工作区之外；**同一需求多轮构建必须原地复用固定 `-derivedDataPath`（如 `/tmp/rd-scratch/<run_id>/ios-dd`），严禁每轮新建 `ios-dd-v2`/`v5`/`v6`/`v7` 堆积数十 GB 重复构建缓存**。
 
 ```bash
 qa_workspace='/path/to/App.xcworkspace'

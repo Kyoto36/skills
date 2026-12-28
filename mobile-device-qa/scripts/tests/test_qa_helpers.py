@@ -92,6 +92,27 @@ class OhosHelperTests(unittest.TestCase):
         self.assertEqual(len(m), 1)
         self.assertEqual(m[0]["center"], [542, 1260])
 
+    def test_parse_window_dump_ignores_all_focus_window_header(self) -> None:
+        sample = (
+            "WindowName                 DisplayId Pid   WinId Type\n"
+            "SCBScenePanel              0         1234  45    1\n"
+            "Focus window: 45\n"
+            "All Focus window:\n"
+            "  displayId: 0, focusWindow: 45\n"
+        )
+        focus, wid, wins = ohos_qa_helper.parse_window_dump(sample)
+        self.assertEqual(focus, "Focus window: 45")
+        self.assertEqual(wid, "45")
+        self.assertEqual(len(wins), 1)
+
+        sample_section_only = (
+            "All Focus window:\n"
+            "  displayId: 0, focusWindow: 78\n"
+        )
+        focus2, wid2, _ = ohos_qa_helper.parse_window_dump(sample_section_only)
+        self.assertEqual(wid2, "78")
+        self.assertIn("78", focus2 or "")
+
 
 class IosHelperTests(unittest.TestCase):
     def test_write_runner_and_xctestrun_env_injection(self) -> None:
@@ -119,6 +140,53 @@ class IosHelperTests(unittest.TestCase):
             ev = patched["TestConfigurations"][0]["TestTargets"][0]["EnvironmentVariables"]
             self.assertEqual(ev["QA_PLAN_B64"], "abc")
             self.assertEqual(ev["QA_SECRET_1"], "s3cr3t")
+
+    def test_find_cached_xctestrun_ignores_hidden_temp_and_cleans_stale_orphans(self) -> None:
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runner = Path(tmp) / "runner"
+            products = runner / "DerivedData" / "Build" / "Products"
+            products.mkdir(parents=True)
+            real = products / "DeviceQARunnerUITests_iphoneos26.5-arm64.xctestrun"
+            real.write_text("real", encoding="utf-8")
+            stale_tmp = products / ".qa-run-99c97493.xctestrun"
+            stale_tmp.write_text("stale", encoding="utf-8")
+            fresh_tmp = products / ".qa-run-live1234.xctestrun"
+            fresh_tmp.write_text("fresh", encoding="utf-8")
+            now = time.time()
+            os.utime(real, (now - 7200, now - 7200))
+            os.utime(stale_tmp, (now - 5000, now - 5000))
+            os.utime(fresh_tmp, (now - 30, now - 30))
+
+            # Must choose real .xctestrun even though temp files have newer mtimes
+            self.assertEqual(ios_qa_helper.find_cached_xctestrun(runner), real)
+            removed = ios_qa_helper.cleanup_stale_temp_xctestruns(products, max_age_seconds=3600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(stale_tmp.exists())
+            self.assertTrue(fresh_tmp.exists())
+            self.assertTrue(real.exists())
+
+    def test_normalize_and_validate_plan_aliases_and_fast_fail(self) -> None:
+        plan = {
+            "bundleId": "yxteink.xthelper",
+            "steps": [
+                {"action": "tap", "label": "dark"},
+                {"action": "tap", "x": 0.5, "y": 0.8},
+                {"action": "screenshot", "name": "ok"},
+            ],
+        }
+        norm = ios_qa_helper.normalize_and_validate_plan(plan)
+        self.assertEqual(norm["steps"][0]["action"], "tap_element")
+        self.assertEqual(norm["steps"][1]["action"], "tap_norm")
+
+        with self.assertRaises(ValueError):
+            ios_qa_helper.normalize_and_validate_plan({"steps": [{"action": "bogus_op"}]})
+        with self.assertRaises(ValueError):
+            ios_qa_helper.normalize_and_validate_plan({"steps": [{"action": "tap_norm", "x": 1.5, "y": 0.2}]})
+        with self.assertRaises(ValueError):
+            ios_qa_helper.normalize_and_validate_plan({"steps": [{"action": "tap_element"}]})
 
 
 class PreflightPkgTests(unittest.TestCase):

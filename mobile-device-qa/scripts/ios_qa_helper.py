@@ -124,6 +124,28 @@ final class PlanDrivenQATests: XCTestCase {
             case "dump_tree":
                 keep(XCTAttachment(string: app.debugDescription), named: step.name ?? "\(stepTag)-tree")
 
+            case "tap":
+                if let nx = step.x, let ny = step.y,
+                   step.identifier == nil, step.label == nil, step.labelContains == nil, step.elementType == nil {
+                    let coord = app.coordinate(withNormalizedOffset: CGVector(dx: nx, dy: ny))
+                    coord.tap()
+                } else {
+                    let el = resolveElement(in: app, step: step)
+                    if !el.waitForExistence(timeout: timeout) {
+                        keep(XCTAttachment(screenshot: XCUIScreen.main.screenshot()), named: "\(stepTag)-missing")
+                        if step.optional != true {
+                            XCTFail("\(stepTag): element not found for tap")
+                            return
+                        }
+                        continue
+                    }
+                    if el.isHittable {
+                        el.tap()
+                    } else {
+                        el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    }
+                }
+
             case "tap_norm":
                 guard let nx = step.x, let ny = step.y else {
                     XCTFail("\(stepTag): tap_norm requires x and y in [0,1]")
@@ -705,12 +727,115 @@ def write_runner_project(runner_dir: Path, team_id: str, bundle_id: str, overwri
     return xcodeproj
 
 
+SUPPORTED_PLAN_ACTIONS = {
+    "launch",
+    "activate",
+    "terminate",
+    "wait",
+    "screenshot",
+    "dump_tree",
+    "tap_norm",
+    "swipe_norm",
+    "wait_element",
+    "assert_exists",
+    "assert_not_exists",
+    "tap_element",
+    "type_text",
+}
+_SELECTOR_KEYS = ("identifier", "label", "labelContains", "elementType")
+
+
+def normalize_and_validate_plan(plan_obj: Any) -> Dict[str, Any]:
+    """Validate QA plan JSON before invoking xcodebuild and normalize common aliases like `tap`."""
+    if not isinstance(plan_obj, dict):
+        raise ValueError("Plan JSON must be an object with a `steps` array.")
+    raw_steps = plan_obj.get("steps")
+    if not isinstance(raw_steps, list) or not raw_steps:
+        raise ValueError("Plan JSON `steps` must be a non-empty array.")
+
+    norm_steps: List[Dict[str, Any]] = []
+    for idx, raw_step in enumerate(raw_steps, start=1):
+        if not isinstance(raw_step, dict):
+            raise ValueError(f"Step #{idx} must be a JSON object.")
+        step = dict(raw_step)
+        action = step.get("action")
+        if not isinstance(action, str) or not action.strip():
+            raise ValueError(f"Step #{idx} missing string `action`.")
+        action = action.strip()
+
+        has_selector = any(step.get(k) not in (None, "") for k in _SELECTOR_KEYS)
+        if action == "tap":
+            if step.get("x") is not None and step.get("y") is not None and not has_selector:
+                action = "tap_norm"
+            elif has_selector:
+                action = "tap_element"
+            else:
+                raise ValueError(
+                    f"Step #{idx} (`tap`): provide either normalized `x`/`y` or an element selector ({', '.join(_SELECTOR_KEYS)})."
+                )
+            step["action"] = action
+
+        if action not in SUPPORTED_PLAN_ACTIONS:
+            allowed = ", ".join(sorted(SUPPORTED_PLAN_ACTIONS))
+            raise ValueError(f"Step #{idx}: unsupported action {action!r}. Supported actions: {allowed}.")
+
+        if action == "tap_norm":
+            for coord_k in ("x", "y"):
+                val = step.get(coord_k)
+                if not isinstance(val, (int, float)) or isinstance(val, bool) or not (0.0 <= float(val) <= 1.0):
+                    raise ValueError(f"Step #{idx} (`tap_norm`): `{coord_k}` must be a number in [0, 1].")
+        elif action == "swipe_norm":
+            for coord_k in ("x1", "y1", "x2", "y2"):
+                val = step.get(coord_k)
+                if not isinstance(val, (int, float)) or isinstance(val, bool) or not (0.0 <= float(val) <= 1.0):
+                    raise ValueError(f"Step #{idx} (`swipe_norm`): `{coord_k}` must be a number in [0, 1].")
+        elif action in {"tap_element", "wait_element", "assert_exists", "assert_not_exists"}:
+            if not has_selector:
+                raise ValueError(
+                    f"Step #{idx} (`{action}`): requires at least one selector ({', '.join(_SELECTOR_KEYS)})."
+                )
+        elif action == "type_text":
+            if step.get("text") is None and not step.get("secretRef"):
+                raise ValueError(f"Step #{idx} (`type_text`): requires `text` or `secretRef`.")
+
+        norm_steps.append(step)
+
+    normalized = dict(plan_obj)
+    normalized["steps"] = norm_steps
+    return normalized
+
+
 def find_cached_xctestrun(runner_dir: Path) -> Optional[Path]:
     products = runner_dir / "DerivedData" / "Build" / "Products"
     if not products.is_dir():
         return None
-    matches = sorted(products.glob("*.xctestrun"), key=lambda p: p.stat().st_mtime, reverse=True)
+    matches = sorted(
+        (
+            p for p in products.glob("*.xctestrun")
+            if p.is_file() and not p.name.startswith(".") and ".qa-run-" not in p.name
+        ),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     return matches[0] if matches else None
+
+
+def cleanup_stale_temp_xctestruns(products_dir: Path, *, max_age_seconds: float = 3600.0) -> int:
+    """Remove orphaned `.qa-run-*.xctestrun` temp plists older than `max_age_seconds`."""
+    if not products_dir.is_dir():
+        return 0
+    import time as _time
+
+    cutoff = _time.time() - max(0.0, max_age_seconds)
+    removed = 0
+    for p in products_dir.glob(".qa-run-*.xctestrun"):
+        try:
+            if p.is_file() and p.stat().st_mtime <= cutoff:
+                p.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def build_runner_for_testing(runner_dir: Path, udid: str) -> Tuple[bool, Optional[Path], str]:
@@ -887,11 +1012,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     env_vars: Dict[str, str] = {}
     if args.plan:
         plan_bytes = Path(args.plan).expanduser().read_bytes()
-        # Validate JSON before invoking xcodebuild
-        plan_obj = json.loads(plan_bytes.decode("utf-8"))
-        if not isinstance(plan_obj, dict) or not isinstance(plan_obj.get("steps"), list):
-            raise ValueError("Plan JSON must be an object with a `steps` array.")
-        env_vars["QA_PLAN_B64"] = base64.b64encode(plan_bytes).decode("ascii")
+        # Validate and normalize JSON before invoking xcodebuild (0ms fast-fail before holding device)
+        plan_obj = normalize_and_validate_plan(json.loads(plan_bytes.decode("utf-8")))
+        norm_bytes = json.dumps(plan_obj, ensure_ascii=False).encode("utf-8")
+        env_vars["QA_PLAN_B64"] = base64.b64encode(norm_bytes).decode("ascii")
         only_test = f"{DEFAULT_SCHEME}/PlanDrivenQATests/testRunPlan"
     elif args.only_testing:
         only_test = args.only_testing
@@ -903,14 +1027,29 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.secret2_keychain:
         env_vars["QA_SECRET_2"] = _read_keychain_spec(args.secret2_keychain)
 
+    cleanup_stale_temp_xctestruns(xct.parent)
     run_id = uuid4().hex[:8]
     # Keep ephemeral .xctestrun inside xct.parent so `__TESTROOT__` resolves to Build/Products!
     temp_xct = xct.parent / f".qa-run-{run_id}.xctestrun"
+    xcresult_dir = Path(args.xcresult_dir).expanduser().resolve() if args.xcresult_dir else None
+    keep_xcresult = bool(args.keep_xcresult or xcresult_dir is not None)
+    warnings: List[str] = []
+    if xcresult_dir is not None:
+        xcresult_dir.mkdir(parents=True, exist_ok=True)
+    elif args.keep_xcresult and "evidence" in out_dir.parts:
+        warnings.append(
+            "Raw .xcresult saved inside evidence/; prefer --xcresult-dir /tmp/rd-scratch/<run_id>/xcresult to avoid bloating evidence/."
+        )
     try:
         _inject_env_into_xctestrun(xct, env_vars, temp_xct)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            xcresult = (out_dir / f"ios-qa-{run_id}.xcresult") if args.keep_xcresult else (tmp_dir / f"ios-qa-{run_id}.xcresult")
+            if xcresult_dir is not None:
+                xcresult = xcresult_dir / f"ios-qa-{run_id}.xcresult"
+            elif args.keep_xcresult:
+                xcresult = out_dir / f"ios-qa-{run_id}.xcresult"
+            else:
+                xcresult = tmp_dir / f"ios-qa-{run_id}.xcresult"
             log_path = out_dir / "ios-runner-exec.log"
 
             cmd = [
@@ -951,7 +1090,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         "exported_files": exported.get("exported_files") or [],
         "restore_relaunch_rc": restore_rc,
         "log_path": str(log_path),
-        "xcresult_kept": str(xcresult) if args.keep_xcresult else None,
+        "xcresult_kept": str(xcresult) if keep_xcresult else None,
+        "warnings": warnings,
     }, ensure_ascii=False, indent=2))
     return 0 if ok else 1
 
@@ -989,6 +1129,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--secret2-keychain", default=None, help="Optional '<service>:<account>' injected as QA_SECRET_2.")
     p_run.add_argument("--rebuild", action="store_true", help="Force rebuild-for-testing before running.")
     p_run.add_argument("--keep-xcresult", action="store_true", help="Keep raw .xcresult bundle (deleted by default).")
+    p_run.add_argument("--xcresult-dir", default=None, help="Optional scratch directory for raw .xcresult (avoids placing .xcresult inside evidence/).")
     p_run.add_argument("--restore-relaunch", action="store_true", help="Relaunch target app normally after test finishes.")
     p_run.add_argument("--timeout", type=int, default=240)
 

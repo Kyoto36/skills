@@ -240,22 +240,53 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_window_dump(stdout: str) -> Tuple[Optional[str], Optional[str], List[str]]:
+    """Parse `hidumper -s WindowManagerService -a '-a'` without letting `All Focus window:` clobber the real focus line."""
+    focus: Optional[str] = None
+    focus_window_id: Optional[str] = None
+    windows: List[str] = []
+    in_all_focus_section = False
+
+    for raw in stdout.splitlines():
+        s = raw.strip()
+        if not s:
+            in_all_focus_section = False
+            continue
+        if re.match(r"^All Focus window\s*:\s*$", s, re.I):
+            in_all_focus_section = True
+            continue
+        m_focus = re.match(r"^Focus window:\s*(\S.*)$", s)
+        if m_focus:
+            focus = s
+            val = m_focus.group(1).strip()
+            m_id = re.search(r"\b(\d+)\b", val)
+            focus_window_id = m_id.group(1) if m_id else val.split()[0]
+            in_all_focus_section = False
+            continue
+        if in_all_focus_section and not focus:
+            m_sub = re.search(r"(?:focusWindow|windowId|Focus window)\s*[:=]\s*(\d+)", s, re.I)
+            if m_sub:
+                focus = s
+                focus_window_id = m_sub.group(1)
+            elif re.match(r"^\d+\b", s):
+                focus = f"Focus window: {s}"
+                focus_window_id = s.split()[0]
+        if re.match(r"^\S+\s+\d+\s+\d+\s+\d+", s) and len(windows) < 12:
+            windows.append(s)
+
+    return focus, focus_window_id, windows
+
+
 def cmd_window(args: argparse.Namespace) -> int:
     target = resolve_target(args.target)
     res = _hdc(target, "shell", "hidumper -s WindowManagerService -a '-a'", timeout=15)
-    focus = None
-    windows: List[str] = []
-    for ln in res.stdout.splitlines():
-        s = ln.strip()
-        if "Focus window:" in s:
-            focus = s
-        if re.match(r"^\S+\s+\d+\s+\d+\s+\d+", s) and len(windows) < 12:
-            windows.append(s)
+    focus, focus_window_id, windows = parse_window_dump(res.stdout)
     print(json.dumps({
         "event": "ohos_window",
         "ok": res.returncode == 0,
         "target": target,
         "focus": focus,
+        "focus_window_id": focus_window_id,
         "top_windows": windows,
     }, ensure_ascii=False, indent=2))
     return 0 if res.returncode == 0 else 1
