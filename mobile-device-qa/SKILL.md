@@ -26,6 +26,15 @@ description: Build, install, and verify authorized mobile app and e-ink firmware
 4. 保存原图、测试结果、必要的输出和候选身份。以失败断言、实际截图或原始结果验证状态。视觉问题至少核对真实文字或像素布局，有必要时同时看无障碍树。报告应给出可直接打开的截图链接；需长期留存的原图写入独立证据目录（如三司会审下的 `<run_dir>/evidence/`），不要放在会被收尾清理的临时目录（如 `_tmp/`）。
 5. 恢复临时改过的设备语言、系统字号、显示密度及普通测试包，并回读启动和设置。按授权、设备占用和真实阻塞决定是否重试。常规测试异常先诊断和安全恢复。
 
+## 虚拟机/模拟器复用与构建产物防膨胀铁律（必守）
+
+- **严禁重复创建模拟器 / AVD 虚拟机**：本机已预置全套 Xcode iOS 模拟器与 Android AVD，**严禁调用 `xcrun simctl create` 或 `avdmanager create avd` 重复新建同类型虚拟机**；
+  - iOS 模拟器测试必先调用 `scripts/ios_qa_helper.py sim-reuse --run-id <run_id>` 挑选已有模拟器，且 `xcodebuild test` 必带 **`-parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1`**（杜绝 Xcode 自动克隆出 GB 级 `XCTestDevices` 残留）；测完调用 `scripts/ios_qa_helper.py sim-clean --udid <sim_udid> --uninstall-bundle <bundle_id> --shutdown` 清理临时包并关机；
+  - Android 模拟器测试必先调用 `scripts/android_qa_helper.py avds` 复用已有 AVD（如 `Pixel_4` / `Pixel_10_Pro_Fold`），测完卸载临时包并关机。
+- **同任务同端复用唯一构建缓存目录（禁堆叠 `*-dd-vN` 与 `/tmp` 根目录解包）**：
+  - iOS 构建统一复用单一 `-derivedDataPath /tmp/rd-scratch/<run_id>/ios-dd`（重试/返工直接增量复用，**严禁每轮新建 `ios-dd-v5` / `ios-dd-v6` / `ios-prod-clean` 等多套 DerivedData**）；
+  - 严禁在 `/tmp` 根目录散落 `mktemp -d` 或 `.ipa`/`.apk`/`.hap` 解包临时目录（如 `finalipa.*`、`qa-ipa-*`），所有解包与中间产物一律放 `/tmp/rd-scratch/<run_id>/` 并在校验完成后**立即删除**；覆盖更新候选包时原地覆盖或及时剪枝旧版。
+
 ## 并发占机与设备锁
 
 多任务共用一套测试机时，按单台设备（`android` / `ios` / `ohos` / `x4_pro` / `ble`）互斥占机；编码、单测、模拟器和离线编包全并行，绝不在持锁期间做长耗时编译或代码分析。需要临时夹具时，先准备可回装的普通包再装夹具；只有实测环境和候选身份匹配时才沿用证据。

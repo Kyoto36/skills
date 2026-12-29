@@ -231,6 +231,35 @@ def _safe_node_summary(node: Dict[str, Any], redact_text: bool = False) -> Dict[
     }
 
 
+def list_existing_avds(avd_root: Optional[Path] = None) -> List[Dict[str, str]]:
+    root = (avd_root or (Path.home() / ".android" / "avd")).expanduser()
+    avds: List[Dict[str, str]] = []
+    if root.is_dir():
+        for ini in sorted(root.glob("*.ini")):
+            name = ini.stem
+            path_val = ""
+            try:
+                for ln in ini.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ln.startswith("path="):
+                        path_val = ln.split("=", 1)[1].strip()
+                        break
+            except OSError:
+                pass
+            avds.append({"name": name, "path": path_val or str(root / f"{name}.avd")})
+    return avds
+
+
+def cmd_avds(_args: argparse.Namespace) -> int:
+    avds = list_existing_avds()
+    print(json.dumps({
+        "event": "android_avds",
+        "count": len(avds),
+        "avds": avds,
+        "policy": "Reuse an existing AVD when running emulator tests; NEVER create duplicate AVDs via avdmanager.",
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_devices(_args: argparse.Namespace) -> int:
     res = subprocess.run(["adb", "devices", "-l"], capture_output=True, text=True, timeout=10)
     devices: List[Dict[str, Any]] = []
@@ -522,6 +551,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("devices", help="List connected Android devices and IME capabilities.")
+    sub.add_parser("avds", help="List existing Android AVDs for reuse (forbids duplicate VM creation).")
 
     p_pkgs = sub.add_parser("installed-packages", help="List installed packages & versions to preserve existing login sessions.")
     p_pkgs.add_argument("--filter", default="xteink", help="Package substring filter (default: xteink).")
@@ -559,6 +589,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.cmd == "devices":
             return cmd_devices(args)
+        if args.cmd == "avds":
+            return cmd_avds(args)
         if args.cmd == "installed-packages":
             return cmd_installed_packages(args)
         if args.cmd == "find":

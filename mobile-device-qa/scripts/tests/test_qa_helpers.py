@@ -188,6 +188,27 @@ class IosHelperTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ios_qa_helper.normalize_and_validate_plan({"steps": [{"action": "tap_element"}]})
 
+    def test_select_existing_simulator_prefers_booted_and_matches_hint_without_creating(self) -> None:
+        sims = [
+            {"name": "iPad Pro", "udid": "u-ipad", "state": "Shutdown", "runtime": "iOS-26-5"},
+            {"name": "iPhone 14", "udid": "u-14", "state": "Shutdown", "runtime": "iOS-16-4"},
+            {"name": "iPhone 17 Pro", "udid": "u-17p", "state": "Shutdown", "runtime": "iOS-26-5"},
+            {"name": "iPhone 17", "udid": "u-17", "state": "Booted", "runtime": "iOS-26-5"},
+        ]
+        chosen = ios_qa_helper.select_existing_simulator(sims, os_major="26", device_hint="iPhone 17")
+        self.assertIsNotNone(chosen)
+        self.assertEqual(chosen["udid"], "u-17")
+        chosen_16 = ios_qa_helper.select_existing_simulator(sims, os_major="16")
+        self.assertEqual(chosen_16["udid"], "u-14")
+
+    def test_list_existing_android_avds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Pixel_4.ini").write_text("path=/fake/Pixel_4.avd\n", encoding="utf-8")
+            (root / "Pixel_10_Pro_Fold.ini").write_text("path=/fake/Pixel_10_Pro_Fold.avd\n", encoding="utf-8")
+            avds = android_qa_helper.list_existing_avds(root)
+            self.assertEqual([a["name"] for a in avds], ["Pixel_10_Pro_Fold", "Pixel_4"])
+
 
 class PreflightPkgTests(unittest.TestCase):
     def test_ohos_preflight_blocks_unsigned_and_accepts_signed_marker(self) -> None:

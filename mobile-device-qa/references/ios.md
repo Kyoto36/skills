@@ -29,6 +29,20 @@
     --restore-relaunch
   ```
   脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，**默认自动删除臃肿的原始 `.xcresult` 包**（需要排障留存时传 `--xcresult-dir /tmp/rd-scratch/<run_id>/xcresult`，**严禁把 `.xcresult` 塞进 `evidence/`**）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
+- **模拟器复用与防克隆铁律（禁 `simctl create` 与 `XCTestDevices` 膨胀）**：跑模拟器单测或 UI 验证时，**严禁新建同类型模拟器**，先通过 `ios_qa_helper.py sim-reuse` 挑选本机已有模拟器，并强制携带防并发克隆参数：
+  ```bash
+  python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py sim-reuse \
+    --os-major 26 --device-hint "iPhone 17" --run-id "$QA_RUN_ID"
+  # 跑 xcodebuild test 时务必带上脚本输出的：
+  # -destination "platform=iOS Simulator,id=<EXISTING_UDID>" \
+  # -derivedDataPath "/tmp/rd-scratch/$QA_RUN_ID/ios-dd" \
+  # -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1
+  ```
+  模拟器测试结束后立即清理测试包、关闭模拟器并核查无 `XCTestDevices` 克隆残留：
+  ```bash
+  python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py sim-clean \
+    --udid "$QA_SIM_UDID" --uninstall-bundle "$qa_app_id" --shutdown
+  ```
 - 准备有权使用的测试会话。验证账号内页面时优先保留当前登录，不卸载候选 App；正常覆盖要求兼容的签名和应用身份。签名、配对或启动前置条件缺失时，按实际错误定位，避免把结果归为产品失败。
 
 ## 构建并覆盖安装 Release 候选
@@ -41,8 +55,9 @@ qa_app_scheme='App'
 qa_product='App'
 qa_device_core_id='<devicectl-device-identifier>'
 qa_device_xcode_id='<xcode-device-udid>'
-qa_artifacts=$(mktemp -d "${TMPDIR:-/tmp}/ios-device-qa.XXXXXXXX")
-qa_app_derived="$qa_artifacts/app-derived"
+qa_artifacts="/tmp/rd-scratch/${QA_RUN_ID:-ios-qa}"
+qa_app_derived="$qa_artifacts/ios-dd"
+mkdir -p "$qa_artifacts"
 
 xcodebuild -workspace "$qa_workspace" -scheme "$qa_app_scheme" \
   -configuration Release -destination 'generic/platform=iOS' \

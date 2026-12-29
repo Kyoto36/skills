@@ -3,6 +3,7 @@
 ## 构建并标识候选包
 
 - 先确认获授权的设备、Android 用户或工作资料、应用变体、测试环境与验收步骤。用 `adb devices -l` 识别目标设备，每条设备命令均带 `adb -s "$QA_SERIAL"`。设备调试授权与 App 登录相互独立；若 ADB 显示 `unauthorized` 或需要解锁 PIN，请设备操作者完成。设备序列号仅留内部记录，勿公开泄露。
+- **模拟器（AVD）复用与防垃圾铁律**：使用 Android 模拟器初验时，先执行 `python3 ~/.agents/skills/mobile-device-qa/scripts/android_qa_helper.py avds` 查询并**直接复用本机已有 AVD**，**严禁调用 `avdmanager create avd` 重复新建同类型虚拟机**；测试完成后卸载临时测试包并关闭模拟器，不在 `/tmp` 根目录遗留 APK 解包或构建副本。
 - 使用仓库自带的 Gradle Wrapper 与文档记录的任务构建指定 flavor 与 build type。通过构建配置或 App 环境指示确认测试后端，不可仅凭 `debug`/`release` 推断环境。记录源码 commit、是否含未提交改动、变体、包名、`versionName`、`versionCode`，并从本次构建输出解析实际 APK 路径。
 - 运行匹配改动的用例：宿主机 Gradle 单测提供回归证据；仪器化测试（`connectedAndroidTest`）可能覆盖安装 App 与 Runner，执行前先核实其数据清理逻辑。非交互 CLI 执行 `./gradlew` 时默认附 `--no-daemon`，避免守护进程占住管道导致外层假挂起。
 

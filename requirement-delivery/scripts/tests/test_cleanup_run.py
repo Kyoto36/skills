@@ -837,5 +837,25 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue((run_dir / "06-summary.md").exists())
 
 
+    def test_detects_redundant_derived_data_dirs_in_scratch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jail = root / "rd-scratch"
+            run_dir = root / "20261229-dd-bloat"
+            run_dir.mkdir(parents=True)
+            (run_dir / "meta.json").write_text(json.dumps({"current_stage": "paused"}), encoding="utf-8")
+
+            dd1 = jail / run_dir.name / "ios-dd-v5" / "Build" / "Products"
+            dd2 = jail / run_dir.name / "ios-dd-v6" / "Build" / "Products"
+            dd1.mkdir(parents=True)
+            dd2.mkdir(parents=True)
+            (dd1 / "a.bin").write_bytes(b"x" * 2048)
+            (dd2 / "b.bin").write_bytes(b"y" * 2048)
+
+            res = cleanup_run.cleanup_run_dir(run_dir, apply=False, jail_root=jail)
+            self.assertEqual(len(res["redundant_derived_data_dirs"]), 2)
+            self.assertTrue(any("Redundant DerivedData directories" in w for w in res["warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -259,6 +259,32 @@ def _inspect_run_scratch_entries(
     return items
 
 
+DERIVED_DATA_NAME_RE = re.compile(r"(?:^|[-_])(?:dd|derived|deriveddata)(?:$|[-_])", re.IGNORECASE)
+
+
+def _find_redundant_derived_data_dirs(scratch_entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Detect >=2 DerivedData-like directories inside one `/tmp/rd-scratch/<run_id>/`."""
+    dd_dirs: List[Dict[str, Any]] = []
+    for entry in scratch_entries:
+        p = Path(entry["path"])
+        if not p.is_dir() or p.is_symlink():
+            continue
+        is_dd = (
+            (p / "Build" / "Products").is_dir()
+            or (p / "ModuleCache.noindex").is_dir()
+            or (p / "Index.noindex").is_dir()
+            or bool(DERIVED_DATA_NAME_RE.search(entry["name"]))
+        )
+        if is_dd:
+            dd_dirs.append({
+                "name": entry["name"],
+                "path": entry["path"],
+                "size_mb": entry["size_mb"],
+            })
+    dd_dirs.sort(key=lambda x: x["size_mb"], reverse=True)
+    return dd_dirs if len(dd_dirs) >= 2 else []
+
+
 def _is_protected_by_meta(entry_path: Path, protected_paths: set[Path]) -> bool:
     if not protected_paths:
         return False
@@ -745,8 +771,17 @@ def cleanup_run_dir(
                     "file_count": cnt,
                 })
 
-    # 2b. Inspect `/tmp/rd-scratch/<run_id>/` for unregistered heavy orphans, stacked candidate binaries, & opt-in pruning
+    # 2b. Inspect `/tmp/rd-scratch/<run_id>/` for unregistered heavy orphans, redundant DerivedData, & opt-in pruning
     scratch_entries = _inspect_run_scratch_entries(run_dir.name, effective_jail, registered_tps, now=now)
+    redundant_dd = _find_redundant_derived_data_dirs(scratch_entries)
+    if redundant_dd:
+        dd_mb = round(sum(d["size_mb"] for d in redundant_dd), 2)
+        dd_names = ", ".join(d["name"] for d in redundant_dd[:6])
+        warnings.append(
+            f"Redundant DerivedData directories under {effective_jail / run_dir.name} "
+            f"({len(redundant_dd)} dirs, {dd_mb} MB: {dd_names}); "
+            "reuse ONE canonical DerivedData path per platform (e.g. ios-dd) and prune older dirs with --prune-scratch-keep 1 --apply."
+        )
     meta_ref_files = _collect_meta_referenced_files(meta)
     unregistered_heavy = [
         e for e in scratch_entries
@@ -949,6 +984,7 @@ def cleanup_run_dir(
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
         "oversized_evidence_bundles": remaining_xcresults,
         "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
+        "redundant_derived_data_dirs": redundant_dd,
         "worktree_build_caches": worktree_build_caches,
         "warnings": warnings,
         "planned_items": [item["rel_path"] for item in planned[:40]],

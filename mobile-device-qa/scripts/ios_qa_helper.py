@@ -958,6 +958,150 @@ def _resolve_target_device(explicit_udid: Optional[str], explicit_core_id: Optio
     raise RuntimeError(f"Multiple connected iPhones found; pass --udid explicitly: {[d.get('udid') for d in devs]}")
 
 
+def select_existing_simulator(
+    simulators: List[Dict[str, str]],
+    *,
+    device_hint: Optional[str] = None,
+    os_major: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    """Pick an existing available iOS simulator for reuse (NEVER create a duplicate simulator)."""
+    candidates = list(simulators)
+    if os_major:
+        major_token = f"iOS-{os_major.strip()}-"
+        by_os = [s for s in candidates if major_token in s.get("runtime", "")]
+        if by_os:
+            candidates = by_os
+    if device_hint:
+        hint_low = device_hint.strip().lower()
+        exact = [s for s in candidates if s.get("name", "").lower() == hint_low]
+        sub = [s for s in candidates if hint_low in s.get("name", "").lower()]
+        if exact:
+            candidates = exact
+        elif sub:
+            candidates = sub
+    if not candidates:
+        return None
+    # Prefer already-Booted -> iPhone over iPad -> newer runtime -> stable name
+    candidates.sort(key=lambda x: (
+        0 if x.get("state") == "Booted" else 1,
+        0 if "iphone" in x.get("name", "").lower() else 1,
+        x.get("name", ""),
+    ))
+    return candidates[0]
+
+
+def _dir_size_mb(path: Path) -> float:
+    if not path.is_dir():
+        return 0.0
+    total = 0
+    for root, _, files in os.walk(path, followlinks=False):
+        for fn in files:
+            try:
+                total += (Path(root) / fn).lstat().st_size
+            except OSError:
+                pass
+    return round(total / (1024 * 1024), 2)
+
+
+def cmd_sim_reuse(args: argparse.Namespace) -> int:
+    devs = discover_ios_devices()
+    sims = devs["recommended_simulators"]
+    # discover_ios_devices slices to 8; fetch full available list for accurate matching
+    sim_res = subprocess.run(
+        ["xcrun", "simctl", "list", "devices", "available", "--json"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+    )
+    all_sims: List[Dict[str, str]] = []
+    if sim_res.returncode == 0:
+        try:
+            sdata = json.loads(sim_res.stdout)
+            for runtime, dlist in (sdata.get("devices") or {}).items():
+                if "iOS" not in runtime:
+                    continue
+                for d in dlist:
+                    if d.get("isAvailable"):
+                        all_sims.append({
+                            "name": d.get("name", ""),
+                            "udid": d.get("udid", ""),
+                            "state": d.get("state", ""),
+                            "runtime": runtime.split(".")[-1],
+                        })
+        except Exception:
+            all_sims = sims
+    else:
+        all_sims = sims
+
+    chosen = select_existing_simulator(all_sims, device_hint=args.device_hint, os_major=args.os_major)
+    if not chosen:
+        print(json.dumps({"event": "ios_sim_reuse", "ok": False, "error": "no_existing_simulator_found"}, ensure_ascii=False))
+        return 1
+    run_id = args.run_id or "shared"
+    canonical_dd = f"/tmp/rd-scratch/{run_id}/ios-dd"
+    print(json.dumps({
+        "event": "ios_sim_reuse",
+        "ok": True,
+        "simulator": chosen,
+        "destination": f"platform=iOS Simulator,id={chosen['udid']}",
+        "canonical_derived_data": canonical_dd,
+        "recommended_xcodebuild_flags": [
+            "-destination", f"platform=iOS Simulator,id={chosen['udid']}",
+            "-derivedDataPath", canonical_dd,
+            "-parallel-testing-enabled", "NO",
+            "-maximum-concurrent-test-simulator-destinations", "1",
+        ],
+        "policy": "Reuse this existing simulator; NEVER call `xcrun simctl create` and NEVER omit `-parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1`.",
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_sim_clean(args: argparse.Namespace) -> int:
+    actions: List[str] = []
+    if args.udid and args.uninstall_bundle:
+        r = subprocess.run(
+            ["xcrun", "simctl", "uninstall", args.udid, args.uninstall_bundle],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        actions.append(f"uninstall {args.uninstall_bundle} on {args.udid}: rc={r.returncode}")
+    if args.udid and args.shutdown:
+        r = subprocess.run(
+            ["xcrun", "simctl", "shutdown", args.udid],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+        )
+        actions.append(f"shutdown {args.udid}: rc={r.returncode}")
+    if args.delete_unavailable:
+        r = subprocess.run(
+            ["xcrun", "simctl", "delete", "unavailable"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        actions.append(f"delete unavailable simulators: rc={r.returncode}")
+
+    xctest_dir = Path.home() / "Library" / "Developer" / "XCTestDevices"
+    xctest_mb = _dir_size_mb(xctest_dir)
+    if args.clean_xctest_clones and xctest_dir.is_dir():
+        removed = 0
+        for child in list(xctest_dir.iterdir()):
+            if child.name.startswith("."):
+                continue
+            try:
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+        actions.append(f"removed {removed} XCTestDevices clone entries (was {xctest_mb} MB)")
+        xctest_mb = _dir_size_mb(xctest_dir)
+
+    print(json.dumps({
+        "event": "ios_sim_clean",
+        "ok": True,
+        "actions": actions,
+        "xctest_devices_mb": xctest_mb,
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_devices(_args: argparse.Namespace) -> int:
     print(json.dumps({"event": "ios_devices", **discover_ios_devices()}, ensure_ascii=False, indent=2))
     return 0
@@ -1102,6 +1246,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     sub.add_parser("devices", help="List connected physical iPhones (CoreDevice ID + UDID) and simulators.")
 
+    p_sim_reuse = sub.add_parser("sim-reuse", help="Pick an existing iOS simulator & anti-clone flags (never creates new VMs).")
+    p_sim_reuse.add_argument("--device-hint", default=None, help="Preferred simulator name substring (e.g. 'iPhone 17').")
+    p_sim_reuse.add_argument("--os-major", default=None, help="Preferred iOS major version (e.g. 26 or 16).")
+    p_sim_reuse.add_argument("--run-id", default=None, help="Delivery run_id to compute single canonical DerivedData path.")
+
+    p_sim_clean = sub.add_parser("sim-clean", help="Clean test app/shutdown reused simulator & audit XCTestDevices clones.")
+    p_sim_clean.add_argument("--udid", default=None, help="Reused simulator UDID.")
+    p_sim_clean.add_argument("--uninstall-bundle", default=None, help="Optional bundle ID to uninstall after QA.")
+    p_sim_clean.add_argument("--shutdown", action="store_true", help="Shutdown the simulator after cleaning.")
+    p_sim_clean.add_argument("--delete-unavailable", action="store_true", help="Run `xcrun simctl delete unavailable`.")
+    p_sim_clean.add_argument("--clean-xctest-clones", action="store_true", help="Delete stray simulator clones in ~/Library/Developer/XCTestDevices.")
+
     p_pre = sub.add_parser("preflight-worktree", help="Check/fix Pods/ and ../flutter_module in an iOS worktree.")
     p_pre.add_argument("--project-dir", required=True)
     p_pre.add_argument("--reference-dir", default="/Users/hello/source/copy_entry/xthelper_ios")
@@ -1137,6 +1293,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.cmd == "devices":
             return cmd_devices(args)
+        if args.cmd == "sim-reuse":
+            return cmd_sim_reuse(args)
+        if args.cmd == "sim-clean":
+            return cmd_sim_clean(args)
         if args.cmd == "preflight-worktree":
             return cmd_preflight_worktree(args)
         if args.cmd == "init-runner":
