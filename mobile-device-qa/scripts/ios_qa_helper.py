@@ -692,15 +692,45 @@ def preflight_ios_worktree(
                 "Re-run with `--fix-pods` to fast-copy matching Pods/ or run pod install."
             )
 
-    # Check Flutter .ios/Flutter artifacts if flutter_module exists
-    if flutter_ok and not (flutter_mod / ".ios" / "Flutter").is_dir():
-        warnings.append(f"{flutter_mod}/.ios/Flutter not generated yet; run `flutter pub get` in flutter_module if pod/build fails.")
+    # Check Flutter .ios/Flutter & .ios/.symlinks/plugins artifacts if flutter_module exists
+    flutter_symlinks_ok = True
+    broken_flutter_symlinks: List[str] = []
+    if flutter_ok:
+        ios_flutter_dir = flutter_mod / ".ios" / "Flutter"
+        gen_xcconfig = ios_flutter_dir / "Generated.xcconfig"
+        podhelper = ios_flutter_dir / "podhelper.rb"
+        symlinks_plugins = flutter_mod / ".ios" / ".symlinks" / "plugins"
+        if not ios_flutter_dir.is_dir() or not gen_xcconfig.is_file() or not podhelper.is_file():
+            flutter_symlinks_ok = False
+            errors.append(
+                f"Missing generated Flutter iOS config under {ios_flutter_dir} "
+                f"(Generated.xcconfig/podhelper.rb). Run `flutter pub get` in {flutter_mod} before xcodebuild."
+            )
+        if not symlinks_plugins.is_dir():
+            flutter_symlinks_ok = False
+            errors.append(
+                f"Missing Flutter iOS plugin symlinks dir at {symlinks_plugins} "
+                f"(causes Pods targets like sqflite_darwin to fail with 'Flutter/Flutter.h' or header not found). "
+                f"Run `flutter pub get` in {flutter_mod} before xcodebuild."
+            )
+        else:
+            for entry in sorted(symlinks_plugins.iterdir()):
+                if entry.is_symlink() and not entry.exists():
+                    broken_flutter_symlinks.append(entry.name)
+            if broken_flutter_symlinks:
+                flutter_symlinks_ok = False
+                errors.append(
+                    f"Broken Flutter plugin symlink(s) under {symlinks_plugins}: {', '.join(broken_flutter_symlinks[:8])}. "
+                    f"Run `flutter pub get` in {flutter_mod} to regenerate .ios/.symlinks/plugins."
+                )
 
     devs = discover_ios_devices()
     return {
         "ok": not errors,
         "project_dir": str(project_dir),
         "flutter_module_ok": flutter_ok,
+        "flutter_symlinks_ok": flutter_symlinks_ok,
+        "broken_flutter_symlinks": broken_flutter_symlinks,
         "pods_synced": pods_synced,
         "actions": actions,
         "errors": errors,
@@ -890,7 +920,40 @@ def _inject_env_into_xctestrun(orig_xctestrun: Path, env_vars: Dict[str, str], d
         plistlib.dump(pl, fh)
 
 
-def _export_xcresult_named(xcresult_path: Path, out_dir: Path) -> Dict[str, Any]:
+VIDEO_ATTACHMENT_EXTENSIONS = {".mp4", ".mov", ".m4v"}
+
+
+def build_test_without_building_cmd(
+    *,
+    xctestrun: Path,
+    udid: str,
+    runner_dir: Path,
+    xcresult: Path,
+    only_test: str,
+) -> List[str]:
+    """Build `xcodebuild test-without-building` pinned to the permanent runner DerivedData.
+
+    Omitting `-derivedDataPath` causes Xcode to hash each ephemeral `.qa-run-<uuid>.xctestrun`
+    filename into a brand-new `~/Library/Developer/Xcode/DerivedData/DeviceQARunner-<hash>`
+    folder on every invocation.
+    """
+    return [
+        "xcodebuild", "test-without-building",
+        "-xctestrun", str(xctestrun),
+        "-destination", f"platform=iOS,id={udid}",
+        "-derivedDataPath", str(runner_dir / "DerivedData"),
+        "-parallel-testing-enabled", "NO",
+        "-resultBundlePath", str(xcresult),
+        f"-only-testing:{only_test}",
+    ]
+
+
+def _export_xcresult_named(
+    xcresult_path: Path,
+    out_dir: Path,
+    *,
+    export_videos: bool = False,
+) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "device-test-summary.json"
     sres = subprocess.run(
@@ -906,6 +969,7 @@ def _export_xcresult_named(xcresult_path: Path, out_dir: Path) -> Dict[str, Any]
             pass
 
     exported_files: List[str] = []
+    skipped_videos: List[str] = []
     with tempfile.TemporaryDirectory() as tmp:
         raw_att = Path(tmp) / "attachments"
         eres = subprocess.run(
@@ -923,7 +987,10 @@ def _export_xcresult_named(xcresult_path: Path, out_dir: Path) -> Dict[str, Any]
                         suggested = att.get("suggestedHumanReadableName") or exp_name or "attachment"
                         if not exp_name or not (raw_att / exp_name).is_file():
                             continue
-                        ext = Path(exp_name).suffix or Path(suggested).suffix or ".bin"
+                        ext = (Path(exp_name).suffix or Path(suggested).suffix or ".bin").lower()
+                        if not export_videos and ext in VIDEO_ATTACHMENT_EXTENSIONS:
+                            skipped_videos.append(suggested)
+                            continue
                         stem = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(suggested).stem).strip("_") or "shot"
                         # Strip xcode auto-suffixes like `_0_<UUID>`
                         stem = re.sub(r"_\d+_[0-9A-Fa-f-]{36}$", "", stem)
@@ -934,7 +1001,7 @@ def _export_xcresult_named(xcresult_path: Path, out_dir: Path) -> Dict[str, Any]
                         exported_files.append(str(out_dir / final_name))
             except Exception:
                 pass
-    return {"summary": summary_obj, "exported_files": exported_files}
+    return {"summary": summary_obj, "exported_files": exported_files, "skipped_videos": skipped_videos}
 
 
 def _read_keychain_spec(spec: str) -> str:
@@ -1196,18 +1263,21 @@ def cmd_run(args: argparse.Namespace) -> int:
                 xcresult = tmp_dir / f"ios-qa-{run_id}.xcresult"
             log_path = out_dir / "ios-runner-exec.log"
 
-            cmd = [
-                "xcodebuild", "test-without-building",
-                "-xctestrun", str(temp_xct),
-                "-destination", f"platform=iOS,id={udid}",
-                "-parallel-testing-enabled", "NO",
-                "-resultBundlePath", str(xcresult),
-                f"-only-testing:{only_test}",
-            ]
+            cmd = build_test_without_building_cmd(
+                xctestrun=temp_xct,
+                udid=udid,
+                runner_dir=runner_dir,
+                xcresult=xcresult,
+                only_test=only_test,
+            )
             res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=args.timeout)
             log_path.write_text(res.stdout + "\n" + res.stderr, encoding="utf-8")
 
-            exported = _export_xcresult_named(xcresult, out_dir) if xcresult.exists() else {"summary": {}, "exported_files": []}
+            exported = (
+                _export_xcresult_named(xcresult, out_dir, export_videos=args.export_videos)
+                if xcresult.exists()
+                else {"summary": {}, "exported_files": [], "skipped_videos": []}
+            )
 
             restore_rc = None
             if args.restore_relaunch and core_id:
@@ -1232,6 +1302,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "passed_tests": passed,
         "failed_tests": failed,
         "exported_files": exported.get("exported_files") or [],
+        "skipped_videos": exported.get("skipped_videos") or [],
         "restore_relaunch_rc": restore_rc,
         "log_path": str(log_path),
         "xcresult_kept": str(xcresult) if keep_xcresult else None,
@@ -1285,6 +1356,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_run.add_argument("--secret2-keychain", default=None, help="Optional '<service>:<account>' injected as QA_SECRET_2.")
     p_run.add_argument("--rebuild", action="store_true", help="Force rebuild-for-testing before running.")
     p_run.add_argument("--keep-xcresult", action="store_true", help="Keep raw .xcresult bundle (deleted by default).")
+    p_run.add_argument("--export-videos", action="store_true", help="Also export Xcode auto-recorded failure videos (.mp4/.mov); skipped by default to prevent evidence/ bloat.")
     p_run.add_argument("--xcresult-dir", default=None, help="Optional scratch directory for raw .xcresult (avoids placing .xcresult inside evidence/).")
     p_run.add_argument("--restore-relaunch", action="store_true", help="Relaunch target app normally after test finishes.")
     p_run.add_argument("--timeout", type=int, default=240)

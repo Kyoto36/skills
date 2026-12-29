@@ -8,13 +8,13 @@
   python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py preflight-worktree \
     --project-dir "$QA_IOS_DIR" --fix-pods
   ```
-  自动校验 `../flutter_module` 连通性并从基准目录秒级复用匹配的 `Pods/`（或执行 `pod install --no-repo-update`），同时输出已连接真机的 `core_id` / `udid` 与具体可用的模拟器 UDID（**严禁传 `Any iOS Simulator Device` 执行 `xcodebuild test`**）。
-- **抢 `ios` 锁前先过包体检**：
+  自动校验 `../flutter_module` 连通性、`.ios/Flutter/Generated.xcconfig` 与 `.ios/.symlinks/plugins/` 插件符号链接（拦截 `sqflite_darwin` / `'Flutter/Flutter.h' file not found` 缺链编译失败），并从基准目录秒级复用匹配的 `Pods/`（或执行 `pod install --no-repo-update`），同时输出已连接真机的 `core_id` / `udid` 与具体可用的模拟器 UDID（**严禁传 `Any iOS Simulator Device` 执行 `xcodebuild test`**）。
+- **抢 `ios` 锁前先过包体检（原生支持 `.app` 与 `.ipa`，严禁在 `/tmp` 手动 `mktemp/ditto` 遗留解包目录）**：
   ```bash
   python3 ~/.agents/skills/mobile-device-qa/scripts/qa_preflight_pkg.py \
-    --platform ios --pkg "$qa_app" --udid "$qa_device_xcode_id"
+    --platform ios --pkg "$qa_app_or_ipa" --udid "$qa_device_xcode_id"
   ```
-  确认 `codesign --verify --deep --strict` 通过且 `embedded.mobileprovision` 已包含目标真机 UDID，再抢锁安装。
+  确认 `codesign --verify --deep --strict` 通过且 `embedded.mobileprovision` 已包含目标真机 UDID，再抢锁安装；传入 `.ipa` 时脚本会自动在临时目录解压验签并在退出时自动销毁，零 `/tmp` 残留。
 - **90% 场景免写 Swift，直接用 JSON 计划走 `test-without-building` 秒级执行**：
   ```bash
   # 仅首次或 Runner 源码更新时预构一次（离线可做，不占真机）
@@ -28,7 +28,7 @@
     --bundle-id "$qa_app_id" \
     --restore-relaunch
   ```
-  脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，**默认自动删除臃肿的原始 `.xcresult` 包**（需要排障留存时传 `--xcresult-dir /tmp/rd-scratch/<run_id>/xcresult`，**严禁把 `.xcresult` 塞进 `evidence/`**）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
+  脚本自动按附件名导出人类可读 PNG/TXT 与 `device-test-summary.json`，执行时强制复用常驻 runner 内的 `-derivedDataPath`（不污染全局 `~/Library/Developer/Xcode/DerivedData`），**默认跳过 Xcode 失败自动录屏 `.mp4/.mov` 并自动删除臃肿的原始 `.xcresult` 包**（需排障留存视频或结果包时显式传 `--export-videos` 或 `--xcresult-dir /tmp/rd-scratch/<run_id>/xcresult`，**严禁把 `.xcresult` 或失败录屏塞进 `evidence/`**）。遇极复杂自定义断言，仅需编辑 `~/.local/state/mobile-device-qa/ios-runner/DeviceQARunnerUITests/CustomQATests.swift` 后加 `--rebuild --only-testing DeviceQARunnerUITests/CustomQATests/<method>`，**严禁手改 `.pbxproj`**。
 - **模拟器复用与防克隆铁律（禁 `simctl create` 与 `XCTestDevices` 膨胀）**：跑模拟器单测或 UI 验证时，**严禁新建同类型模拟器**，先通过 `ios_qa_helper.py sim-reuse` 挑选本机已有模拟器，并强制携带防并发克隆参数：
   ```bash
   python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py sim-reuse \

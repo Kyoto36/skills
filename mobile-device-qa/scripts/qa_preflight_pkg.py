@@ -15,6 +15,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -97,29 +98,25 @@ def check_android_apk(
     return {"ok": not errors, "errors": errors, "warnings": warnings, **info}
 
 
-def check_ios_app(
-    pkg_path: Path,
+def _inspect_ios_app_bundle(
+    app_dir: Path,
     *,
+    info: Dict[str, Any],
+    errors: List[str],
+    warnings: List[str],
     expected_bundle_id: Optional[str] = None,
     device_udid: Optional[str] = None,
 ) -> Dict[str, Any]:
-    errors: List[str] = []
-    warnings: List[str] = []
-    info: Dict[str, Any] = {"platform": "ios", "path": str(pkg_path)}
-
-    if not pkg_path.exists():
-        return {"ok": False, "errors": [f"iOS artifact not found: {pkg_path}"], **info}
-    if not pkg_path.is_dir() or pkg_path.suffix != ".app":
-        return {"ok": False, "errors": [f"Expected signed .app bundle directory, got: {pkg_path}"], **info}
-
-    plist_path = pkg_path / "Info.plist"
+    plist_path = app_dir / "Info.plist"
     if not plist_path.is_file():
-        return {"ok": False, "errors": [f"Missing Info.plist inside {pkg_path}"], **info}
+        errors.append(f"Missing Info.plist inside {app_dir.name}")
+        return {"ok": False, "errors": errors, "warnings": warnings, **info}
 
     with plist_path.open("rb") as fh:
         pl = plistlib.load(fh)
     bundle_id = pl.get("CFBundleIdentifier")
     exe_name = pl.get("CFBundleExecutable")
+    info["app_name"] = app_dir.name
     info["bundle_id"] = bundle_id
     info["version_name"] = pl.get("CFBundleShortVersionString")
     info["version_code"] = pl.get("CFBundleVersion")
@@ -127,17 +124,17 @@ def check_ios_app(
     if expected_bundle_id and bundle_id != expected_bundle_id:
         errors.append(f"Bundle ID mismatch: .app is {bundle_id!r}, expected {expected_bundle_id!r}.")
 
-    if exe_name and (pkg_path / exe_name).is_file():
-        info["executable_sha256"] = _sha256_file(pkg_path / exe_name)
+    if exe_name and (app_dir / exe_name).is_file():
+        info["executable_sha256"] = _sha256_file(app_dir / exe_name)
     else:
         errors.append(f"Missing CFBundleExecutable {exe_name!r} in .app bundle.")
 
-    cs = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(pkg_path)], capture_output=True, text=True, timeout=30)
+    cs = subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app_dir)], capture_output=True, text=True, timeout=30)
     info["codesign_verified"] = cs.returncode == 0
     if cs.returncode != 0:
         errors.append(f"codesign verify failed: {(cs.stderr or cs.stdout).strip()[:200]}")
 
-    prof = pkg_path / "embedded.mobileprovision"
+    prof = app_dir / "embedded.mobileprovision"
     if not prof.is_file():
         errors.append("Missing embedded.mobileprovision (cannot install onto physical iPhone).")
     else:
@@ -154,6 +151,67 @@ def check_ios_app(
                 warnings.append(f"Could not parse embedded.mobileprovision: {exc}")
 
     return {"ok": not errors, "errors": errors, "warnings": warnings, **info}
+
+
+def check_ios_app(
+    pkg_path: Path,
+    *,
+    expected_bundle_id: Optional[str] = None,
+    device_udid: Optional[str] = None,
+) -> Dict[str, Any]:
+    errors: List[str] = []
+    warnings: List[str] = []
+    info: Dict[str, Any] = {"platform": "ios", "path": str(pkg_path)}
+
+    if not pkg_path.exists():
+        return {"ok": False, "errors": [f"iOS artifact not found: {pkg_path}"], **info}
+
+    # Support both signed `.app` bundle directories and `.ipa` archives (auto-cleaned temp extraction).
+    if pkg_path.is_file() and pkg_path.suffix.lower() == ".ipa":
+        info["source_type"] = "ipa"
+        info["size_mb"] = round(pkg_path.stat().st_size / (1024 * 1024), 2)
+        info["ipa_sha256"] = _sha256_file(pkg_path)
+        with tempfile.TemporaryDirectory(prefix="qa-preflight-ipa-") as tmp:
+            tmp_dir = Path(tmp)
+            ditto = shutil.which("ditto")
+            extracted = False
+            if ditto:
+                res = subprocess.run([ditto, "-x", "-k", str(pkg_path), str(tmp_dir)], capture_output=True, text=True, timeout=60)
+                if res.returncode == 0:
+                    extracted = True
+                else:
+                    warnings.append(f"ditto extraction failed ({(res.stderr or res.stdout).strip()[:120]}); falling back to zipfile.")
+            if not extracted:
+                try:
+                    with zipfile.ZipFile(pkg_path) as zf:
+                        zf.extractall(tmp_dir)
+                except zipfile.BadZipFile:
+                    return {"ok": False, "errors": [f"Corrupted IPA zip archive: {pkg_path}"], "warnings": warnings, **info}
+            payload_dir = tmp_dir / "Payload"
+            apps = sorted(p for p in payload_dir.glob("*.app") if p.is_dir()) if payload_dir.is_dir() else []
+            if not apps:
+                return {"ok": False, "errors": [f"No Payload/*.app found inside IPA: {pkg_path}"], "warnings": warnings, **info}
+            return _inspect_ios_app_bundle(
+                apps[0],
+                info=info,
+                errors=errors,
+                warnings=warnings,
+                expected_bundle_id=expected_bundle_id,
+                device_udid=device_udid,
+            )
+
+    if not pkg_path.is_dir() or pkg_path.suffix.lower() != ".app":
+        return {"ok": False, "errors": [f"Expected signed .app bundle directory or .ipa archive, got: {pkg_path}"], **info}
+
+    info["source_type"] = "app"
+    return _inspect_ios_app_bundle(
+        pkg_path,
+        info=info,
+        errors=errors,
+        warnings=warnings,
+        expected_bundle_id=expected_bundle_id,
+        device_udid=device_udid,
+    )
 
 
 def check_ohos_hap(
@@ -214,7 +272,7 @@ def check_ohos_hap(
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Pre-lock candidate package preflight gate (Android / iOS / HarmonyOS).")
     parser.add_argument("--platform", required=True, choices=("android", "ios", "ohos"))
-    parser.add_argument("--pkg", required=True, help="Path to candidate .apk, .app, or .hap.")
+    parser.add_argument("--pkg", required=True, help="Path to candidate .apk, .app, .ipa, or .hap.")
     parser.add_argument("--expected-id", default=None, help="Expected packageName / CFBundleIdentifier / bundleName.")
     parser.add_argument("--serial", default=None, help="Optional Android serial for existing-package login-session check.")
     parser.add_argument("--udid", default=None, help="Optional iOS device UDID to verify against embedded.mobileprovision.")

@@ -370,6 +370,23 @@ def cmd_tap(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def classify_input_mismatch(expected: str, observed: str) -> Tuple[str, Optional[str]]:
+    """Diagnose why plaintext input differed from expected, catching Gboard Chinese full-width hijacking."""
+    expected_ascii = all(32 <= ord(ch) < 127 for ch in expected)
+    has_fullwidth_or_cjk = any(
+        (0xFF01 <= ord(ch) <= 0xFF5E) or (0x3000 <= ord(ch) <= 0x303F) or (0x4E00 <= ord(ch) <= 0x9FFF)
+        for ch in observed
+    )
+    if expected_ascii and has_fullwidth_or_cjk:
+        return (
+            f"ime_fullwidth_hijack(expected_len={len(expected)}, observed_len={len(observed)})",
+            "Active IME (e.g. Gboard Chinese Pinyin layout inside LatinIME) converted ASCII punctuation/letters "
+            "into full-width/CJK characters. Enable ADBKeyBoard (`com.android.adbkeyboard/.AdbIME`) or switch the "
+            "keyboard layout to English before retrying; do NOT fall back to naked `adb shell input text`.",
+        )
+    return f"text_mismatch(expected_len={len(expected)}, observed_len={len(observed)})", None
+
+
 def cmd_input(args: argparse.Namespace) -> int:
     serial = resolve_serial(args.serial)
     secret_val, is_secret = _read_secret(args)
@@ -475,6 +492,7 @@ def cmd_input(args: argparse.Namespace) -> int:
     verified: Optional[bool] = None
     actual_len: Optional[int] = None
     verify_detail = "skipped_no_selector"
+    verify_hint: Optional[str] = None
     if has_selector:
         after_nodes = filter_nodes(
             dump_ui_nodes(serial),
@@ -505,13 +523,13 @@ def cmd_input(args: argparse.Namespace) -> int:
                     verify_detail = "exact_text_match"
                 else:
                     verified = False
-                    verify_detail = f"text_mismatch(expected_len={len(secret_val)}, observed_len={actual_len})"
+                    verify_detail, verify_hint = classify_input_mismatch(secret_val, after_text)
         else:
             verified = False
             verify_detail = "element_missing_after_input"
 
     ok = verified is not False
-    print(json.dumps({
+    payload: Dict[str, Any] = {
         "event": "android_input",
         "ok": ok,
         "serial": serial,
@@ -522,7 +540,10 @@ def cmd_input(args: argparse.Namespace) -> int:
         "verify_detail": verify_detail,
         "ime_temporarily_switched": switched_ime,
         "secret_redacted": is_secret,
-    }, ensure_ascii=False, indent=2))
+    }
+    if verify_hint:
+        payload["hint"] = verify_hint
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0 if ok else 1
 
 

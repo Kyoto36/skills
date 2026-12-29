@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -66,6 +67,19 @@ class AndroidHelperTests(unittest.TestCase):
                 out = subprocess.check_output(["/bin/sh", "-c", f"printf '%s' {arg}"], text=True)
                 reconstructed.append(out)
         self.assertEqual("".join(reconstructed), secret)
+
+    def test_classify_input_mismatch_detects_gboard_fullwidth_hijack(self) -> None:
+        detail, hint = android_qa_helper.classify_input_mismatch(
+            "http://192.168.10.151:18921/slow/book1.html",
+            "htthttp：／／.19216.810.151：18921／slow／book.1",
+        )
+        self.assertIn("ime_fullwidth_hijack", detail)
+        self.assertIsNotNone(hint)
+        self.assertIn("ADBKeyBoard", hint or "")
+
+        detail2, hint2 = android_qa_helper.classify_input_mismatch("abc", "ab")
+        self.assertEqual(detail2, "text_mismatch(expected_len=3, observed_len=2)")
+        self.assertIsNone(hint2)
 
 
 class OhosHelperTests(unittest.TestCase):
@@ -209,6 +223,98 @@ class IosHelperTests(unittest.TestCase):
             avds = android_qa_helper.list_existing_avds(root)
             self.assertEqual([a["name"] for a in avds], ["Pixel_10_Pro_Fold", "Pixel_4"])
 
+    def test_build_test_without_building_cmd_pins_runner_derived_data(self) -> None:
+        runner = Path("/tmp/fake-ios-runner")
+        xct = runner / "DerivedData" / "Build" / "Products" / ".qa-run-deadbeef.xctestrun"
+        xcres = Path("/tmp/out.xcresult")
+        cmd = ios_qa_helper.build_test_without_building_cmd(
+            xctestrun=xct,
+            udid="00008140-TEST",
+            runner_dir=runner,
+            xcresult=xcres,
+            only_test="DeviceQARunnerUITests/PlanDrivenQATests/testRunPlan",
+        )
+        self.assertIn("-derivedDataPath", cmd)
+        dd_idx = cmd.index("-derivedDataPath")
+        self.assertEqual(cmd[dd_idx + 1], str(runner / "DerivedData"))
+        self.assertIn("-parallel-testing-enabled", cmd)
+
+    def test_export_xcresult_skips_auto_screen_recording_videos_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_default = root / "out_default"
+            out_with_vid = root / "out_with_vid"
+            fake_xcresult = root / "run.xcresult"
+            fake_xcresult.mkdir()
+
+            def _fake_run(cmd, **_kwargs):
+                if "summary" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout='{"passedTests":0,"failedTests":1}', stderr="")
+                if "export" in cmd:
+                    att_dir = Path(cmd[cmd.index("--output-path") + 1])
+                    att_dir.mkdir(parents=True, exist_ok=True)
+                    (att_dir / "shot_01.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                    (att_dir / "rec_01.mp4").write_bytes(b"ftypmp42")
+                    manifest = [{
+                        "attachments": [
+                            {"exportedFileName": "shot_01.png", "suggestedHumanReadableName": "01-home_0_11111111-1111-1111-1111-111111111111.png"},
+                            {"exportedFileName": "rec_01.mp4", "suggestedHumanReadableName": "Screen Recording_2026-12-30.mp4"},
+                        ]
+                    }]
+                    (att_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with mock.patch.object(ios_qa_helper.subprocess, "run", side_effect=_fake_run):
+                r_def = ios_qa_helper._export_xcresult_named(fake_xcresult, out_default, export_videos=False)
+                self.assertEqual([Path(p).name for p in r_def["exported_files"]], ["01-home.png"])
+                self.assertEqual(r_def["skipped_videos"], ["Screen Recording_2026-12-30.mp4"])
+                self.assertFalse((out_default / "Screen_Recording_2026-12-30.mp4").exists())
+
+                r_vid = ios_qa_helper._export_xcresult_named(fake_xcresult, out_with_vid, export_videos=True)
+                self.assertEqual(len(r_vid["exported_files"]), 2)
+                self.assertEqual(r_vid["skipped_videos"], [])
+
+    def test_preflight_ios_worktree_detects_missing_or_broken_flutter_plugin_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ios_dir = root / "xthelper_ios"
+            fl_dir = root / "flutter_module"
+            (ios_dir / "Pods").mkdir(parents=True)
+            (ios_dir / "Podfile.lock").write_text("PODS:\n", encoding="utf-8")
+            (ios_dir / "Pods" / "Manifest.lock").write_text("PODS:\n", encoding="utf-8")
+            fl_dir.mkdir(parents=True)
+            (fl_dir / "pubspec.yaml").write_text("name: flutter_module\n", encoding="utf-8")
+
+            with mock.patch.object(ios_qa_helper, "discover_ios_devices", return_value={"connected_physical": [], "recommended_simulators": []}):
+                # Missing .ios/Flutter and .ios/.symlinks/plugins must fail preflight cleanly
+                res_missing = ios_qa_helper.preflight_ios_worktree(ios_dir)
+                self.assertFalse(res_missing["ok"])
+                self.assertFalse(res_missing["flutter_symlinks_ok"])
+                self.assertTrue(any("Generated.xcconfig" in e for e in res_missing["errors"]))
+                self.assertTrue(any(".symlinks/plugins" in e for e in res_missing["errors"]))
+
+                # Broken plugin symlink must also fail preflight cleanly
+                (fl_dir / ".ios" / "Flutter").mkdir(parents=True)
+                (fl_dir / ".ios" / "Flutter" / "Generated.xcconfig").write_text("// ok\n", encoding="utf-8")
+                (fl_dir / ".ios" / "Flutter" / "podhelper.rb").write_text("# ok\n", encoding="utf-8")
+                plugins_dir = fl_dir / ".ios" / ".symlinks" / "plugins"
+                plugins_dir.mkdir(parents=True)
+                (plugins_dir / "sqflite_darwin").symlink_to(root / "does-not-exist")
+
+                res_broken = ios_qa_helper.preflight_ios_worktree(ios_dir)
+                self.assertFalse(res_broken["ok"])
+                self.assertEqual(res_broken["broken_flutter_symlinks"], ["sqflite_darwin"])
+
+                # Valid symlink passes preflight
+                real_plugin = root / "pub-cache-sqflite"
+                real_plugin.mkdir()
+                (plugins_dir / "sqflite_darwin").unlink()
+                (plugins_dir / "sqflite_darwin").symlink_to(real_plugin)
+                res_ok = ios_qa_helper.preflight_ios_worktree(ios_dir)
+                self.assertTrue(res_ok["ok"], res_ok)
+                self.assertTrue(res_ok["flutter_symlinks_ok"])
+
 
 class PreflightPkgTests(unittest.TestCase):
     def test_ohos_preflight_blocks_unsigned_and_accepts_signed_marker(self) -> None:
@@ -232,6 +338,55 @@ class PreflightPkgTests(unittest.TestCase):
 
             res_wrong = qa_preflight_pkg.check_ohos_hap(signed, expected_bundle_name="com.other.app")
             self.assertFalse(res_wrong["ok"])
+
+    def test_ios_preflight_supports_ipa_archive_with_auto_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ipa_path = root / "candidate.ipa"
+            plist_bytes = plistlib.dumps({
+                "CFBundleIdentifier": "yxteink.xthelper",
+                "CFBundleExecutable": "xthelper",
+                "CFBundleShortVersionString": "2.8.2",
+                "CFBundleVersion": "101",
+            })
+            profile_plist = plistlib.dumps({
+                "Name": "Dev Profile",
+                "ExpirationDate": "2027-10-08",
+                "ProvisionedDevices": ["00008140-VALID"],
+            })
+            with zipfile.ZipFile(ipa_path, "w") as zf:
+                zf.writestr("Payload/xthelper.app/Info.plist", plist_bytes)
+                zf.writestr("Payload/xthelper.app/xthelper", b"\xcf\xfa\xed\xfeBINARY")
+                zf.writestr("Payload/xthelper.app/embedded.mobileprovision", b"FAKE_CMS")
+
+            def _fake_run(cmd, **_kwargs):
+                if cmd[0] == "codesign":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[0] == "security":
+                    return subprocess.CompletedProcess(cmd, 0, stdout=profile_plist, stderr=b"")
+                return subprocess.run(cmd, **_kwargs)
+
+            with mock.patch.object(qa_preflight_pkg.shutil, "which", return_value=None), \
+                 mock.patch.object(qa_preflight_pkg.subprocess, "run", side_effect=_fake_run):
+                res = qa_preflight_pkg.check_ios_app(
+                    ipa_path,
+                    expected_bundle_id="yxteink.xthelper",
+                    device_udid="00008140-VALID",
+                )
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["source_type"], "ipa")
+                self.assertEqual(res["app_name"], "xthelper.app")
+                self.assertEqual(res["bundle_id"], "yxteink.xthelper")
+                self.assertTrue(res["ipa_sha256"])
+                self.assertTrue(res["executable_sha256"])
+
+                res_bad_udid = qa_preflight_pkg.check_ios_app(
+                    ipa_path,
+                    expected_bundle_id="yxteink.xthelper",
+                    device_udid="00008140-OTHER",
+                )
+                self.assertFalse(res_bad_udid["ok"])
+                self.assertTrue(any("NOT provisioned" in e for e in res_bad_udid["errors"]))
 
 
 if __name__ == "__main__":
