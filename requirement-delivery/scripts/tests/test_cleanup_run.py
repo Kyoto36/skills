@@ -856,6 +856,36 @@ class CleanupRunTests(unittest.TestCase):
             self.assertEqual(len(res["redundant_derived_data_dirs"]), 2)
             self.assertTrue(any("Redundant DerivedData directories" in w for w in res["warnings"]))
 
+    def test_stage7_cleans_xcode_auto_recordings_only_when_sibling_screenshots_exist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jail = root / "rd-scratch"
+            run_dir = root / "20261230-auto-rec"
+            ev_with_shots = run_dir / "evidence" / "ios" / "r1"
+            ev_no_shots = run_dir / "evidence" / "ios" / "r2"
+            ev_with_shots.mkdir(parents=True)
+            ev_no_shots.mkdir(parents=True)
+            (run_dir / "meta.json").write_text(json.dumps({"current_stage": "completed"}), encoding="utf-8")
+
+            auto_rec_cleanable = ev_with_shots / "Screen_Recording_2026-12-30_at_01.17.42.mp4"
+            auto_rec_cleanable.write_bytes(b"0" * (2 * 1024 * 1024))
+            user_demo_video = ev_with_shots / "demo-flow.mp4"
+            user_demo_video.write_bytes(b"1" * (2 * 1024 * 1024))
+            (ev_with_shots / "01-home.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            auto_rec_sole = ev_no_shots / "Screen_Recording_2026-12-30_at_02.00.00.mp4"
+            auto_rec_sole.write_bytes(b"2" * (2 * 1024 * 1024))
+
+            audit = cleanup_run.cleanup_run_dir(run_dir, apply=False, jail_root=jail)
+            self.assertEqual(len(audit["oversized_evidence_recordings"]), 2)
+            self.assertTrue(any("auto failure recording" in w for w in audit["warnings"]))
+
+            done = cleanup_run.cleanup_run_dir(run_dir, apply=True, stage7=True, jail_root=jail)
+            self.assertFalse(auto_rec_cleanable.exists(), done)
+            self.assertTrue(user_demo_video.exists(), "user-named demo video must be preserved")
+            self.assertTrue(auto_rec_sole.exists(), "recording without sibling screenshots must be preserved")
+            self.assertTrue((ev_with_shots / "01-home.png").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

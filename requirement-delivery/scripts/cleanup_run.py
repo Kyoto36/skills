@@ -503,6 +503,44 @@ def _dir_has_extracted_images(parent_dir: Path, *, exclude_name: str) -> bool:
     return False
 
 
+XCODE_AUTO_RECORDING_RE = re.compile(r"^screen[_ ]recording_.*\.(mp4|mov|m4v)$", re.I)
+
+
+def _is_xcode_auto_recording(filename: str) -> bool:
+    """Match Xcode XCUITest auto-captured failure recordings (never user-named demo videos)."""
+    return bool(XCODE_AUTO_RECORDING_RE.fullmatch(filename))
+
+
+def _find_evidence_auto_recordings(run_dir: Path, *, limit: Optional[int] = 10) -> List[Dict[str, Any]]:
+    """Locate Xcode auto-generated `Screen_Recording_*.mp4/.mov` files under `evidence/`."""
+    ev_dir = run_dir / "evidence"
+    if not ev_dir.is_dir() or ev_dir.is_symlink():
+        return []
+    found: List[Dict[str, Any]] = []
+    for root, dirs, files in os.walk(ev_dir, followlinks=False):
+        root_path = Path(root)
+        dirs[:] = [d for d in dirs if not d.lower().endswith(".xcresult")]
+        for fn in sorted(files):
+            if not _is_xcode_auto_recording(fn):
+                continue
+            fp = root_path / fn
+            if fp.is_symlink():
+                continue
+            try:
+                sz = fp.lstat().st_size
+            except OSError:
+                continue
+            found.append({
+                "path": str(fp.relative_to(run_dir)),
+                "abs_path": str(fp),
+                "size_bytes": sz,
+                "size_mb": round(sz / (1024 * 1024), 2),
+                "has_sibling_screenshots": _dir_has_extracted_images(root_path, exclude_name=fn),
+            })
+    found.sort(key=lambda x: x["size_bytes"], reverse=True)
+    return found if limit is None else found[:limit]
+
+
 def _find_evidence_xcresult_bundles(run_dir: Path, *, limit: Optional[int] = 10) -> List[Dict[str, Any]]:
     """Locate raw `.xcresult` bundles mistakenly stored under `evidence/`."""
     ev_dir = run_dir / "evidence"
@@ -849,6 +887,7 @@ def cleanup_run_dir(
 
     # 3. Inspect Layer-3 process docs/traces & run's own scratch dir when `--stage7` is requested
     evidence_xcresults = _find_evidence_xcresult_bundles(run_dir, limit=None)
+    evidence_auto_recordings = _find_evidence_auto_recordings(run_dir, limit=None)
     if stage7 and not maintenance_only:
         if stage not in TERMINAL_STAGES and not force:
             warnings.append(
@@ -878,6 +917,20 @@ def cleanup_run_dir(
                     warnings.append(
                         f"Preserved raw xcresult bundle under evidence/ without extracted sibling screenshots "
                         f"({bundle['path']}, {bundle['size_mb']} MB); extract PNGs and move raw xcresult to /tmp/rd-scratch/<run_id>/."
+                    )
+            for rec in evidence_auto_recordings:
+                if rec["has_sibling_screenshots"]:
+                    planned.append({
+                        "layer": "stage7_evidence_auto_recording",
+                        "path": rec["abs_path"],
+                        "rel_path": rec["path"],
+                        "size_bytes": rec["size_bytes"],
+                        "file_count": 1,
+                    })
+                else:
+                    warnings.append(
+                        f"Preserved Xcode auto-recording under evidence/ without sibling screenshots "
+                        f"({rec['path']}, {rec['size_mb']} MB); verify if still needed."
                     )
             run_scratch = effective_jail / run_dir.name
             if include_run_scratch and run_scratch.exists() and not run_scratch.is_symlink() and _is_within_jail(run_scratch, effective_jail):
@@ -959,6 +1012,18 @@ def cleanup_run_dir(
             "keep raw xcresult in /tmp/rd-scratch/<run_id>/ and retain only extracted screenshots in evidence/."
         )
 
+    all_remaining_recordings = [
+        {k: v for k, v in r.items() if k != "abs_path"}
+        for r in (_find_evidence_auto_recordings(run_dir, limit=None) if apply else evidence_auto_recordings)
+    ]
+    remaining_recordings = all_remaining_recordings[:10]
+    if all_remaining_recordings and not (stage7 and not maintenance_only and (stage in TERMINAL_STAGES or force) and not apply):
+        total_rec_mb = round(sum(r["size_bytes"] for r in all_remaining_recordings) / (1024 * 1024), 2)
+        warnings.append(
+            f"Xcode auto failure recording(s) inside evidence/ ({total_rec_mb} MB across {len(all_remaining_recordings)} file(s)); "
+            "keep screenshots in evidence/ and run --stage7 --apply (or omit --export-videos in ios_qa_helper.py)."
+        )
+
     return {
         "event": "cleanup_run",
         "run_dir": str(run_dir),
@@ -983,6 +1048,7 @@ def cleanup_run_dir(
         "out_of_jail_temp_paths": out_of_jail_temp_paths,
         "oversized_files": _find_oversized_files(run_dir) if not apply else [],
         "oversized_evidence_bundles": remaining_xcresults,
+        "oversized_evidence_recordings": remaining_recordings,
         "oversized_tmp_dirs": _find_oversized_tmp_dirs(run_dir) if not apply else [],
         "redundant_derived_data_dirs": redundant_dd,
         "worktree_build_caches": worktree_build_caches,
@@ -1213,6 +1279,7 @@ def audit_state_root(
                 or bool(res["oversized_tmp_dirs"])
                 or bool(res["oversized_files"])
                 or bool(res["oversized_evidence_bundles"])
+                or bool(res["oversized_evidence_recordings"])
                 or bool(res["worktree_build_caches"])
                 or (not eligible and res["reclaimable_bytes"] >= OVERSIZED_THRESHOLD_BYTES)
                 or (stage in TERMINAL_STAGES and run_sz >= OVERSIZED_RUN_BYTES)
@@ -1231,6 +1298,7 @@ def audit_state_root(
                     "out_of_jail_temp_paths": res["out_of_jail_temp_paths"][:5],
                     "oversized_files": res["oversized_files"][:3],
                     "oversized_evidence_bundles": res["oversized_evidence_bundles"][:3],
+                    "oversized_evidence_recordings": res["oversized_evidence_recordings"][:3],
                     "oversized_tmp_dirs": res["oversized_tmp_dirs"][:3],
                     "worktree_build_caches": res["worktree_build_caches"][:3],
                 })
