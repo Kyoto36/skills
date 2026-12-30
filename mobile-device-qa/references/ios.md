@@ -8,7 +8,7 @@
   python3 ~/.agents/skills/mobile-device-qa/scripts/ios_qa_helper.py preflight-worktree \
     --project-dir "$QA_IOS_DIR" --fix-pods
   ```
-  自动校验 `../flutter_module` 连通性、`.ios/Flutter/Generated.xcconfig` 与 `.ios/.symlinks/plugins/` 插件符号链接（拦截 `sqflite_darwin` / `'Flutter/Flutter.h' file not found` 缺链编译失败），并从基准目录秒级复用匹配的 `Pods/`（或执行 `pod install --no-repo-update`），同时输出已连接真机的 `core_id` / `udid` 与具体可用的模拟器 UDID（**严禁传 `Any iOS Simulator Device` 执行 `xcodebuild test`**）。
+  自动校验 `../flutter_module` 连通性、被 `.gitignore` 忽略的 `.flutter-sdk` 软链（拦截 `Pods/Pods.xcodeproj` 引用 `$(PODS_ROOT)/../.flutter-sdk/.../Flutter.xcframework` 缺失导致的新建 Worktree 编译失败，加 `--fix-pods` 自动从基准仓补齐软链）、`.ios/Flutter/Generated.xcconfig` 与 `.ios/.symlinks/plugins/` 插件符号链接（拦截 `sqflite_darwin` / `'Flutter/Flutter.h' file not found` 缺链编译失败），并从基准目录秒级复用匹配的 `Pods/`（或执行 `pod install --no-repo-update`），同时输出已连接真机的 `core_id` / `udid` 与具体可用的模拟器 UDID（**严禁传 `Any iOS Simulator Device` 执行 `xcodebuild test`**）。
 - **抢 `ios` 锁前先过包体检（原生支持 `.app` 与 `.ipa`，严禁在 `/tmp` 手动 `mktemp/ditto` 遗留解包目录）**：
   ```bash
   python3 ~/.agents/skills/mobile-device-qa/scripts/qa_preflight_pkg.py \

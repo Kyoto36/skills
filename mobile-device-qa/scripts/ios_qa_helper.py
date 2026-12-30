@@ -692,6 +692,49 @@ def preflight_ios_worktree(
                 "Re-run with `--fix-pods` to fast-copy matching Pods/ or run pod install."
             )
 
+    # Check gitignored `.flutter-sdk` symlink referenced by Pods/Pods.xcodeproj FRAMEWORK_SEARCH_PATHS
+    ref = (reference_dir or Path("/Users/hello/source/copy_entry/xthelper_ios")).expanduser().resolve()
+    sdk_link = project_dir / ".flutter-sdk"
+    ref_sdk = ref / ".flutter-sdk"
+    pods_refs_flutter_sdk = False
+    for probe in (project_dir / "Pods" / "Pods.xcodeproj" / "project.pbxproj", project_dir / "Podfile"):
+        if probe.is_file():
+            try:
+                if ".flutter-sdk" in probe.read_text(encoding="utf-8", errors="ignore"):
+                    pods_refs_flutter_sdk = True
+                    break
+            except OSError:
+                pass
+    needs_flutter_sdk = (
+        pods_refs_flutter_sdk
+        or sdk_link.is_symlink()
+        or (reference_dir is not None and (ref_sdk.exists() or ref_sdk.is_symlink()))
+    )
+    flutter_sdk_ok = True
+    if needs_flutter_sdk:
+        if not (sdk_link.exists() and sdk_link.is_dir()):
+            ref_target: Optional[Path] = None
+            if ref_sdk.exists() or ref_sdk.is_symlink():
+                try:
+                    resolved = ref_sdk.resolve()
+                    if resolved.is_dir():
+                        ref_target = resolved
+                except OSError:
+                    ref_target = None
+            if fix_pods and ref_target is not None:
+                if sdk_link.is_symlink():
+                    sdk_link.unlink(missing_ok=True)
+                if not sdk_link.exists():
+                    sdk_link.symlink_to(ref_target)
+                    actions.append(f"Created gitignored .flutter-sdk symlink -> {ref_target} (from {ref_sdk}).")
+            flutter_sdk_ok = sdk_link.exists() and sdk_link.is_dir()
+            if not flutter_sdk_ok:
+                errors.append(
+                    f"Missing or broken .flutter-sdk symlink at {sdk_link} "
+                    "(referenced by Pods FRAMEWORK_SEARCH_PATHS for Flutter.xcframework). "
+                    "Re-run with `--fix-pods` (with valid reference dir) or symlink `.flutter-sdk` to the local Flutter SDK."
+                )
+
     # Check Flutter .ios/Flutter & .ios/.symlinks/plugins artifacts if flutter_module exists
     flutter_symlinks_ok = True
     broken_flutter_symlinks: List[str] = []
@@ -729,6 +772,7 @@ def preflight_ios_worktree(
         "ok": not errors,
         "project_dir": str(project_dir),
         "flutter_module_ok": flutter_ok,
+        "flutter_sdk_ok": flutter_sdk_ok,
         "flutter_symlinks_ok": flutter_symlinks_ok,
         "broken_flutter_symlinks": broken_flutter_symlinks,
         "pods_synced": pods_synced,

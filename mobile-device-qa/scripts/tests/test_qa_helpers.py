@@ -315,6 +315,52 @@ class IosHelperTests(unittest.TestCase):
                 self.assertTrue(res_ok["ok"], res_ok)
                 self.assertTrue(res_ok["flutter_symlinks_ok"])
 
+    def test_preflight_ios_worktree_checks_and_fixes_gitignored_flutter_sdk_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_sdk = root / "flutter-sdk-real"
+            fake_sdk.mkdir()
+            ref_dir = root / "ref_ios"
+            (ref_dir / "Pods" / "Pods.xcodeproj").mkdir(parents=True)
+            (ref_dir / "Podfile.lock").write_text("PODS:\n", encoding="utf-8")
+            (ref_dir / "Pods" / "Manifest.lock").write_text("PODS:\n", encoding="utf-8")
+            (ref_dir / "Pods" / "Pods.xcodeproj" / "project.pbxproj").write_text(
+                'FRAMEWORK_SEARCH_PATHS = "$(PODS_ROOT)/../.flutter-sdk/bin/cache/artifacts/engine/ios/Flutter.xcframework";\n',
+                encoding="utf-8",
+            )
+            (ref_dir / ".flutter-sdk").symlink_to(fake_sdk)
+
+            wt_root = root / "wt"
+            ios_dir = wt_root / "xthelper_ios"
+            fl_dir = wt_root / "flutter_module"
+            (ios_dir / "Pods" / "Pods.xcodeproj").mkdir(parents=True)
+            (ios_dir / "Podfile.lock").write_text("PODS:\n", encoding="utf-8")
+            (ios_dir / "Pods" / "Manifest.lock").write_text("PODS:\n", encoding="utf-8")
+            (ios_dir / "Pods" / "Pods.xcodeproj" / "project.pbxproj").write_text(
+                'FRAMEWORK_SEARCH_PATHS = "$(PODS_ROOT)/../.flutter-sdk/bin/cache/artifacts/engine/ios/Flutter.xcframework";\n',
+                encoding="utf-8",
+            )
+            (fl_dir / ".ios" / "Flutter").mkdir(parents=True)
+            (fl_dir / "pubspec.yaml").write_text("name: flutter_module\n", encoding="utf-8")
+            (fl_dir / ".ios" / "Flutter" / "Generated.xcconfig").write_text("// ok\n", encoding="utf-8")
+            (fl_dir / ".ios" / "Flutter" / "podhelper.rb").write_text("# ok\n", encoding="utf-8")
+            (fl_dir / ".ios" / ".symlinks" / "plugins").mkdir(parents=True)
+
+            with mock.patch.object(ios_qa_helper, "discover_ios_devices", return_value={"connected_physical": [], "recommended_simulators": []}):
+                # Without --fix-pods, missing .flutter-sdk must fail fast before xcodebuild
+                res_fail = ios_qa_helper.preflight_ios_worktree(ios_dir, reference_dir=ref_dir, fix_pods=False)
+                self.assertFalse(res_fail["ok"])
+                self.assertFalse(res_fail["flutter_sdk_ok"])
+                self.assertTrue(any(".flutter-sdk" in e for e in res_fail["errors"]))
+
+                # With --fix-pods, preflight recreates .flutter-sdk symlink pointing to resolved SDK target
+                res_fixed = ios_qa_helper.preflight_ios_worktree(ios_dir, reference_dir=ref_dir, fix_pods=True)
+                self.assertTrue(res_fixed["ok"], res_fixed)
+                self.assertTrue(res_fixed["flutter_sdk_ok"])
+                self.assertTrue((ios_dir / ".flutter-sdk").is_symlink())
+                self.assertEqual((ios_dir / ".flutter-sdk").resolve(), fake_sdk.resolve())
+                self.assertTrue(any(".flutter-sdk" in a for a in res_fixed["actions"]))
+
 
 class PreflightPkgTests(unittest.TestCase):
     def test_ohos_preflight_blocks_unsigned_and_accepts_signed_marker(self) -> None:
