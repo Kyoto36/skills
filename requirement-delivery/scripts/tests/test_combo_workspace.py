@@ -252,6 +252,39 @@ class ComboWorkspaceTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(cleaned["event"], "combo_cleaned")
 
+    def test_passthrough_gitignored_flutter_sdk_symlink_for_ios_combo(self):
+        ios_repo = self.ios
+        (ios_repo / ".gitignore").write_text("/.flutter-sdk\n", encoding="utf-8")
+        self._git(ios_repo, "add", ".gitignore")
+        self._git(
+            ios_repo,
+            "-c", "user.name=tester", "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ignore flutter-sdk symlink",
+        )
+        fake_sdk = self.source_root.parent / "external-flutter-sdk"
+        fake_sdk.mkdir()
+        (ios_repo / ".flutter-sdk").symlink_to(fake_sdk)
+
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="ios-sdk-combo",
+            source_root=self.source_root,
+            writable_repos=["xthelper_ios", "flutter_module"],
+        )
+        entry = next(e for e in created["writable_repos"] if e["name"] == "xthelper_ios")
+        wt_ios = Path(entry["worktree_path"])
+        self.assertIn(".flutter-sdk", entry["passthrough_ignored"])
+        self.assertTrue((wt_ios / ".flutter-sdk").is_symlink())
+        self.assertEqual((wt_ios / ".flutter-sdk").resolve(), fake_sdk.resolve())
+        self.assertEqual(self._git(wt_ios, "status", "--porcelain"), "")
+
+        rc, cleaned = combo_workspace.cleanup_combo_workspace(self.run_dir, "ios-sdk-combo")
+        self.assertEqual(rc, 0)
+        self.assertEqual(cleaned["event"], "combo_cleaned")
+        # External SDK directory and source symlink must remain intact
+        self.assertTrue(fake_sdk.is_dir())
+        self.assertTrue((ios_repo / ".flutter-sdk").is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

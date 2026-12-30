@@ -31,6 +31,7 @@ DEFAULT_IGNORED_CONFIG_FILES: Tuple[str, ...] = (
     "android/local.properties",
     "ohos/local.properties",
     "ohos/local-debug-signing.json5",
+    ".flutter-sdk",
 )
 
 
@@ -73,7 +74,7 @@ def _passthrough_ignored_configs(
     wt_path: Path,
     rel_candidates: List[str],
 ) -> List[str]:
-    """Copy existing gitignored local build configs from source_repo into wt_path without dirtying git status."""
+    """Copy existing gitignored local build configs (and recreate gitignored symlinks like `.flutter-sdk`) into wt_path without dirtying git status."""
     copied: List[str] = []
     seen: set[str] = set()
     src_root = source_repo.resolve()
@@ -82,7 +83,24 @@ def _passthrough_ignored_configs(
         if rel in seen:
             continue
         seen.add(rel)
-        src_file = (src_root / rel)
+        src_file = src_root / rel
+        if src_file.is_symlink():
+            if not _is_git_ignored(src_root, rel):
+                continue
+            try:
+                target_resolved = src_file.resolve()
+            except OSError:
+                continue
+            if not target_resolved.exists():
+                continue
+            dst_file = dst_root / rel
+            if dst_file.exists() or dst_file.is_symlink():
+                copied.append(rel)
+                continue
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            dst_file.symlink_to(target_resolved)
+            copied.append(rel)
+            continue
         try:
             src_resolved = src_file.resolve()
             src_resolved.relative_to(src_root)

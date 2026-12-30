@@ -1208,6 +1208,52 @@ def _audit_scratch_jail(
     }
 
 
+def _find_stray_tmp_derived_data(tmp_root: Path, jail_root: Path, *, now: float) -> List[Dict[str, Any]]:
+    """Read-only scan for escaped Xcode DerivedData dirs placed directly under `/tmp` outside `/tmp/rd-scratch/`.
+
+    NEVER auto-deletes out-of-jail directories; surfaces them in `audit_state_root()` so operators
+    and nightly audits detect GB-scale escaped caches like `/tmp/xthelper-codex-derived-data`.
+    """
+    if not tmp_root.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        jail_res = jail_root.resolve()
+    except OSError:
+        jail_res = jail_root
+    for child in sorted(tmp_root.iterdir()):
+        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+            continue
+        try:
+            child_res = child.resolve()
+        except OSError:
+            continue
+        if child_res == jail_res:
+            continue
+        if not DERIVED_DATA_NAME_RE.search(child.name):
+            continue
+        looks_like_dd = (
+            (child / "Build" / "Products").is_dir()
+            or (child / "ModuleCache.noindex").is_dir()
+            or (child / "Index.noindex").is_dir()
+            or (child / "SDKStatCaches.noindex").is_dir()
+        )
+        if not looks_like_dd:
+            continue
+        sz, cnt = _path_size_and_count(child)
+        newest = _dir_newest_mtime(child)
+        age_days = round(max(0.0, (now - newest) / 86400.0), 2) if newest else 0.0
+        found.append({
+            "name": child.name,
+            "path": str(child),
+            "size_mb": round(sz / (1024 * 1024), 2),
+            "file_count": cnt,
+            "age_days": age_days,
+        })
+    found.sort(key=lambda x: x["size_mb"], reverse=True)
+    return found
+
+
 def audit_state_root(
     state_root: Path,
     *,
@@ -1218,6 +1264,7 @@ def audit_state_root(
     prune_scratch_keep: Optional[int] = None,
     prune_scratch_min_age_hours: float = 1.0,
     jail_root: Optional[Path] = None,
+    tmp_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     state_root = state_root.expanduser().resolve()
     effective_jail = (jail_root or _scratch_jail_root()).resolve()
@@ -1327,6 +1374,8 @@ def audit_state_root(
         prune_scratch_keep=prune_scratch_keep,
         prune_scratch_min_age_hours=prune_scratch_min_age_hours,
     )
+    effective_tmp_root = (tmp_root or effective_jail.parent).expanduser().resolve()
+    stray_tmp_derived_data = _find_stray_tmp_derived_data(effective_tmp_root, effective_jail, now=now)
 
     return {
         "event": "cleanup_state_root",
@@ -1340,6 +1389,7 @@ def audit_state_root(
         "eligible_reclaimable_mb": round(total_reclaimable / (1024 * 1024), 2),
         "deleted_mb": round(total_deleted / (1024 * 1024), 2),
         "scratch_audit": scratch_audit,
+        "stray_tmp_derived_data": stray_tmp_derived_data,
         "attention_runs": attention_runs,
         "runs": runs,
     }

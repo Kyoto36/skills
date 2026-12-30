@@ -886,6 +886,36 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue(auto_rec_sole.exists(), "recording without sibling screenshots must be preserved")
             self.assertTrue((ev_with_shots / "01-home.png").exists())
 
+    def test_state_root_audit_flags_escaped_tmp_derived_data_without_deleting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            state_root.mkdir()
+            fake_tmp = root / "fake-tmp"
+            jail = fake_tmp / "rd-scratch"
+            jail.mkdir(parents=True)
+
+            # Escaped DerivedData directly under /tmp (like /tmp/xthelper-codex-derived-data)
+            escaped_dd = fake_tmp / "xthelper-codex-derived-data"
+            (escaped_dd / "Build" / "Products").mkdir(parents=True)
+            (escaped_dd / "Build" / "Products" / "app.bin").write_bytes(b"a" * 4096)
+
+            # Unrelated directory under /tmp must not be reported
+            unrelated = fake_tmp / "random-dir"
+            unrelated.mkdir()
+
+            res = cleanup_run.audit_state_root(
+                state_root,
+                apply=True,
+                jail_root=jail,
+                tmp_root=fake_tmp,
+            )
+            stray = res["stray_tmp_derived_data"]
+            self.assertEqual(len(stray), 1)
+            self.assertEqual(stray[0]["name"], "xthelper-codex-derived-data")
+            # Must NEVER auto-delete out-of-jail directories even when apply=True
+            self.assertTrue(escaped_dd.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
