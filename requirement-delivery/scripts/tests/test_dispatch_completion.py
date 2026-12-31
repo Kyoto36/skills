@@ -166,3 +166,26 @@ class CompletionTests(unittest.TestCase):
         self.assertEqual([argv[i+1] for i, v in enumerate(argv) if v=="--add-dir"], [str(self.run_dir)])
         res = subprocess.run([*command, "--extra-add-dir", str(dep)], capture_output=True)
         self.assertNotEqual(res.returncode, 0)
+
+    def test_list_worktree_records_falls_back_when_git_lacks_z_flag(self):
+        from unittest import mock
+
+        porcelain = (
+            b"worktree /tmp/repo main\nHEAD 1111111\nbranch refs/heads/main\n\n"
+            b"worktree /tmp/shards/android\nHEAD 2222222\nbranch refs/heads/rd-shard-android-123\n"
+        )
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if "-z" in cmd:
+                return subprocess.CompletedProcess(cmd, 129, stdout=b"", stderr=b"error: unknown switch `z'\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout=porcelain, stderr=b"")
+
+        with mock.patch.object(dispatch.subprocess, "run", side_effect=fake_run):
+            records = dispatch._list_worktree_records(self.repo)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["worktree"], "/tmp/repo main")
+        self.assertEqual(records[1]["branch"], "refs/heads/rd-shard-android-123")

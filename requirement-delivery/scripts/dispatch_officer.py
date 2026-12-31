@@ -228,6 +228,61 @@ def _matches_any_glob(rel_path: str, globs: List[str]) -> bool:
     return False
 
 
+def _parse_worktree_porcelain(raw: bytes, *, nul_delimited: bool) -> List[Dict[str, str]]:
+    """解析 git worktree list --porcelain 输出（兼容 -z 与普通换行格式）。"""
+    records: List[Dict[str, str]] = []
+    if nul_delimited:
+        for record in raw.split(b"\0\0"):
+            if not record:
+                continue
+            fields = dict(
+                field.split(" ", 1)
+                for field in os.fsdecode(record).split("\0")
+                if " " in field
+            )
+            if fields:
+                records.append(fields)
+        return records
+    current: Dict[str, str] = {}
+    for line in os.fsdecode(raw).splitlines():
+        if not line.strip():
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        if " " in line:
+            key, val = line.split(" ", 1)
+            current[key] = val
+    if current:
+        records.append(current)
+    return records
+
+
+def _list_worktree_records(workspace: Path) -> List[Dict[str, str]]:
+    """读取仓库已注册 worktree 列表，旧版 Git 不支持 -z 时自动降级解析。"""
+    res = subprocess.run(
+        ["git", "worktree", "list", "--porcelain", "-z"],
+        cwd=workspace,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=15,
+    )
+    if res.returncode == 0:
+        return _parse_worktree_porcelain(res.stdout, nul_delimited=True)
+    if res.returncode == 129:
+        fallback = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        return _parse_worktree_porcelain(fallback.stdout, nul_delimited=False)
+    res.check_returncode()
+    return []
+
+
 def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Optional[Path], Optional[str]]:
     """Create an isolated git worktree under `<run_dir>/_tmp/shards/<tag>` for concurrent same-repo tasks."""
     shards_root = run_dir / "_tmp" / "shards"
@@ -236,11 +291,8 @@ def _create_shard_worktree(workspace: Path, run_dir: Path, tag: str) -> Tuple[Op
     if shard_dir.is_symlink() or shards_root.resolve() != shards_root:
         return None, f"Shard path is a symbolic link: {shard_dir}"
     if shard_dir.exists():
-        # Match the original repo's registered worktree and the branch minted for this tag.
-        records = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"],
-                                 cwd=workspace, capture_output=True, check=True).stdout
-        for record in records.split(b"\0\0"):
-            fields = dict(field.split(" ", 1) for field in os.fsdecode(record).split("\0") if " " in field)
+        # 校验目标目录确为当前仓库已注册的同 tag 分片 worktree
+        for fields in _list_worktree_records(workspace):
             branch = fields.get("branch", "").removeprefix("refs/heads/")
             if (fields.get("worktree") == str(shard_dir)
                     and re.fullmatch(rf"rd-shard-{re.escape(tag)}-[0-9]+", branch)

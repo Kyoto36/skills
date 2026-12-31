@@ -285,6 +285,29 @@ class ComboWorkspaceTests(unittest.TestCase):
         self.assertTrue(fake_sdk.is_dir())
         self.assertTrue((ios_repo / ".flutter-sdk").is_symlink())
 
+    def test_list_worktree_records_falls_back_when_git_lacks_z_flag(self):
+        from unittest import mock
+
+        porcelain = (
+            b"worktree /tmp/repo main\nHEAD 1111111\nbranch refs/heads/main\n\n"
+            b"worktree /tmp/wt/combo\nHEAD 2222222\nbranch refs/heads/rd-combo-demo-repo-123\n"
+        )
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if "-z" in cmd:
+                return subprocess.CompletedProcess(cmd, 129, stdout=b"", stderr=b"error: unknown switch `z'\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout=porcelain, stderr=b"")
+
+        with mock.patch.object(combo_workspace.subprocess, "run", side_effect=fake_run):
+            records = combo_workspace._list_worktree_records(self.android)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0]["worktree"], "/tmp/repo main")
+        self.assertEqual(records[1]["branch"], "refs/heads/rd-combo-demo-repo-123")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -141,24 +141,66 @@ def _git(repo: Path, *args: str, timeout: int = 20) -> subprocess.CompletedProce
     )
 
 
-def _find_registered_worktree(source_repo: Path, target_dir: Path, name: str, repo_name: str) -> Optional[str]:
-    """Return existing branch name if `target_dir` is already a registered rd-combo worktree of `source_repo`."""
+def _parse_worktree_porcelain(raw: bytes, *, nul_delimited: bool) -> List[Dict[str, str]]:
+    """解析 git worktree list --porcelain 输出（兼容 -z 与普通换行格式）。"""
+    records: List[Dict[str, str]] = []
+    if nul_delimited:
+        for record in raw.split(b"\0\0"):
+            if not record:
+                continue
+            fields = dict(
+                line.split(" ", 1)
+                for line in os.fsdecode(record).split("\0")
+                if " " in line
+            )
+            if fields:
+                records.append(fields)
+        return records
+    current: Dict[str, str] = {}
+    for line in os.fsdecode(raw).splitlines():
+        if not line.strip():
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        if " " in line:
+            key, val = line.split(" ", 1)
+            current[key] = val
+    if current:
+        records.append(current)
+    return records
+
+
+def _list_worktree_records(source_repo: Path) -> Optional[List[Dict[str, str]]]:
+    """读取仓库已注册 worktree 列表，旧版 Git 不支持 -z 时自动降级解析。"""
     res = subprocess.run(
         ["git", "-C", str(source_repo), "worktree", "list", "--porcelain", "-z"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=15,
     )
-    if res.returncode != 0:
+    if res.returncode == 0:
+        return _parse_worktree_porcelain(res.stdout, nul_delimited=True)
+    if res.returncode == 129:
+        fallback = subprocess.run(
+            ["git", "-C", str(source_repo), "worktree", "list", "--porcelain"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+        )
+        if fallback.returncode == 0:
+            return _parse_worktree_porcelain(fallback.stdout, nul_delimited=False)
+    return None
+
+
+def _find_registered_worktree(source_repo: Path, target_dir: Path, name: str, repo_name: str) -> Optional[str]:
+    """Return existing branch name if `target_dir` is already a registered rd-combo worktree of `source_repo`."""
+    records = _list_worktree_records(source_repo)
+    if not records:
         return None
     target_resolved = str(target_dir.resolve())
     branch_pat = re.compile(rf"^rd-combo-{re.escape(name)}-{re.escape(repo_name)}-[0-9]+$")
-    for record in res.stdout.split(b"\0\0"):
-        fields = dict(
-            line.split(" ", 1)
-            for line in os.fsdecode(record).split("\0")
-            if " " in line
-        )
+    for fields in records:
         wt_path = fields.get("worktree")
         branch = fields.get("branch", "").removeprefix("refs/heads/")
         if not wt_path or not branch_pat.fullmatch(branch):
