@@ -39,7 +39,7 @@ description: Build, install, and verify authorized mobile app and e-ink firmware
 
 多任务共用一套测试机时，按单台设备（`android` / `ios` / `ohos` / `x4_pro` / `ble`）互斥占机；编码、单测、模拟器和离线编包全并行，绝不在持锁期间做长耗时编译或代码分析。需要临时夹具时，先准备可回装的普通包再装夹具；只有实测环境和候选身份匹配时才沿用证据。
 
-- 操作任何物理真机（安装、截屏、改系统语言/设置、UI 自动化、X4 Pro 串口控制）前，先通过 `~/.local/state/requirement-delivery/scripts/device_lock.py` 抢对应平台锁：
+- 操作任何物理真机（安装、截屏、改系统语言/设置、UI 自动化、X4 Pro 串口控制）前，先通过 Skill 自包含脚本 `python3 <skill_dir>/scripts/device_lock.py` 抢对应平台锁（在支持原生设备会话锁的宿主，如 Kettu `device_open` / `device_close` 中，可配合宿主设备独占会话使用）：
   - `acquire --platform <android|ios|ohos|x4_pro|ble> --owner '<唯一标识>' --purpose '<本次用途>' --ttl 15`
   - 若返回 `2`（被占用）：**禁止覆盖装包或操作该设备**；先离线完成构建/单测/模拟器验证，并执行 `enqueue --platform <...> --owner '<唯一标识>' --priority <p0|short|normal> --purpose '<用途>'` 入队等待，待释放后再上机。
   - 若锁过期（`[EXPIRED]`），先核实原占用进程已结束再用 `--reclaim-expired` 回收，严禁盲目强抢仍在跑的任务。
