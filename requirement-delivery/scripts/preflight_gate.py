@@ -225,6 +225,75 @@ def _run_stack_checks(repo: Path) -> List[Dict[str, Any]]:
     return checks
 
 
+SERVER_PATH_SEGMENTS = {
+    "goserver",
+    "server",
+    "backend",
+    "api",
+    "cmd",
+    "services",
+    "deploy",
+}
+MOBILE_PATH_SEGMENTS = {
+    "android",
+    "androidapp",
+    "composeapp",
+    "ios",
+    "ohos",
+    "harmony",
+    "flutter",
+    "mobile",
+}
+MOBILE_CODE_EXTS = {".kt", ".java", ".dart", ".swift", ".ets"}
+
+
+def _is_doc_or_test_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/").lower()
+    parts = [p for p in norm.split("/") if p]
+    name = parts[-1] if parts else ""
+    if name.endswith(".md") or "docs" in parts:
+        return True
+    if any(p in {"test", "tests", "__tests__", "androidtest", "unittest"} for p in parts):
+        return True
+    if name.endswith("_test.go") or name.startswith("test_") or name.endswith("test.kt") or name.endswith("test.java"):
+        return True
+    return False
+
+
+def _detect_verification_gates(changed_files: List[str]) -> List[str]:
+    """根据改动路径确定性识别需触发的部署/真机验证门禁。"""
+    gates: set[str] = set()
+    for fp in changed_files:
+        if _is_doc_or_test_path(fp):
+            continue
+        norm = fp.replace("\\", "/").lower()
+        parts = [p for p in norm.split("/") if p]
+        name = parts[-1] if parts else ""
+        suffix = Path(name).suffix
+
+        # 服务端 / 部署配置改动 -> 需用户抉择是否先部署再测
+        if (
+            any(p in SERVER_PATH_SEGMENTS for p in parts[:-1])
+            or name == "dockerfile"
+            or name.startswith("docker-compose")
+            or name.startswith("compose.")
+            or suffix in {".go", ".sql"}
+        ):
+            gates.add("server_deploy_decision_required")
+
+        # 移动端代码或清单/资源改动 -> 需真机验收
+        if (
+            any(
+                p in MOBILE_PATH_SEGMENTS or p.endswith("android") or p.endswith("ios")
+                for p in parts[:-1]
+            )
+            or suffix in MOBILE_CODE_EXTS
+            or name == "androidmanifest.xml"
+        ):
+            gates.add("device_qa_required")
+    return sorted(gates)
+
+
 def run_preflight(repo: Path, run_checks: bool = False, max_files_warn: int = 5) -> Dict[str, Any]:
     rc_top, top_out = _run_git(repo, ["rev-parse", "--show-toplevel"])
     if rc_top != 0:
@@ -273,6 +342,7 @@ def run_preflight(repo: Path, run_checks: bool = False, max_files_warn: int = 5)
     stack_checks = _run_stack_checks(repo_root) if run_checks else []
     checks_ok = all(c["passed"] for c in stack_checks)
     passed = checks_ok and len(slop_findings) == 0
+    verification_gates = _detect_verification_gates(changed_files)
 
     return {
         "event": "preflight_gate",
@@ -282,6 +352,7 @@ def run_preflight(repo: Path, run_checks: bool = False, max_files_warn: int = 5)
         "changed_files": changed_files,
         "narrow_task_warning": scope_warning,
         "new_tooling_files_need_approval": new_tooling_files,
+        "verification_gates": verification_gates,
         "slop_findings_count": len(slop_findings),
         "slop_findings": slop_findings[:30],
         "stack_checks": stack_checks,
@@ -293,6 +364,7 @@ def run_preflight_batch(repos: List[Path], run_checks: bool = False, max_files_w
     results: List[Dict[str, Any]] = []
     failed_repos: List[str] = []
     new_tooling: List[str] = []
+    all_gates: set[str] = set()
     total_changed = 0
     total_slop = 0
     for repo in repos:
@@ -300,6 +372,7 @@ def run_preflight_batch(repos: List[Path], run_checks: bool = False, max_files_w
         results.append(res)
         total_changed += int(res.get("changed_file_count", 0))
         total_slop += int(res.get("slop_findings_count", 0))
+        all_gates.update(res.get("verification_gates", []))
         repo_name = Path(res.get("repo", str(repo))).name
         for tf in res.get("new_tooling_files_need_approval", []):
             new_tooling.append(f"{repo_name}:{tf}")
@@ -313,6 +386,7 @@ def run_preflight_batch(repos: List[Path], run_checks: bool = False, max_files_w
         "total_changed_files": total_changed,
         "total_slop_findings": total_slop,
         "new_tooling_files_need_approval": sorted(new_tooling),
+        "verification_gates": sorted(all_gates),
         "results": results,
     }
 

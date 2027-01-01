@@ -956,6 +956,26 @@ class WatcherAndInstallTests(unittest.TestCase):
             flagged_files = {f["file"] for f in bad_res["slop_findings"] if f["type"] == "long_comment_block"}
             self.assertEqual(flagged_files, {"slop.py", "Slop.swift"})
 
+    def test_preflight_gate_detects_server_and_device_verification_gates(self) -> None:
+        # 纯文档与纯单测不触发运行期部署/真机门禁
+        self.assertEqual(
+            preflight_gate._detect_verification_gates(["README.md", "goServer/handler_test.go", "docs/spec.md"]),
+            [],
+        )
+        # 服务端源码或部署配置触发 server_deploy_decision_required
+        self.assertEqual(
+            preflight_gate._detect_verification_gates(["goServer/service/receipt.go", "docker-compose.yml"]),
+            ["server_deploy_decision_required"],
+        )
+        # 移动端源码触发 device_qa_required，混合改动同时触发双门禁
+        self.assertEqual(
+            preflight_gate._detect_verification_gates([
+                "goServer/api/ledger.go",
+                "lifeFlowAndroid/src/main/MainScreen.kt",
+            ]),
+            ["device_qa_required", "server_deploy_decision_required"],
+        )
+
     def test_dispatch_allows_non_git_workspace_for_design_officer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp) / "non-git-design-dir"
