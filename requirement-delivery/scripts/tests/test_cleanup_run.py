@@ -79,6 +79,8 @@ class CleanupRunTests(unittest.TestCase):
             state_root = root / "state"
             (state_root / "scripts").mkdir(parents=True)
             (state_root / "device-locks").mkdir(parents=True)
+            (state_root / "repo-gotchas").mkdir(parents=True)
+            (state_root / "repo-gotchas" / "xthelper_ios.md").write_text("# gotchas\n", encoding="utf-8")
 
             done_run = state_root / "20261214-done"
             (done_run / "_tmp").mkdir(parents=True)
@@ -101,6 +103,8 @@ class CleanupRunTests(unittest.TestCase):
             self.assertTrue((missing_meta_run / "_tmp" / "spec.txt").exists())
             flagged = {r["run"] for r in res["attention_runs"]}
             self.assertIn("20261215-no-meta", flagged)
+            self.assertNotIn("repo-gotchas", flagged)
+            self.assertTrue((state_root / "repo-gotchas" / "xthelper_ios.md").exists())
 
     def test_detects_bloated_meta_and_oversized_tmp_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -915,6 +919,50 @@ class CleanupRunTests(unittest.TestCase):
             self.assertEqual(stray[0]["name"], "xthelper-codex-derived-data")
             # Must NEVER auto-delete out-of-jail directories even when apply=True
             self.assertTrue(escaped_dd.exists())
+
+    def test_state_root_audit_flags_escaped_tmp_ipa_unpacks_without_deleting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_root = root / "state"
+            state_root.mkdir()
+            fake_tmp = root / "fake-tmp"
+            jail = fake_tmp / "rd-scratch"
+            jail.mkdir(parents=True)
+
+            # In-jail IPA unpack must NOT be flagged as stray
+            in_jail = jail / "run-1" / "Payload" / "InJail.app"
+            in_jail.mkdir(parents=True)
+            (in_jail / "Info.plist").write_bytes(b"ok")
+
+            # Direct /tmp/Payload/*.app unpack residual
+            root_payload = fake_tmp / "Payload" / "RootApp.app"
+            root_payload.mkdir(parents=True)
+            (root_payload / "bin").write_bytes(b"x" * 2048)
+
+            # Nested /tmp/<dir>/Payload/*.app unpack residual (e.g. /tmp/r2ipa.07lRWQ)
+            nested_ipa = fake_tmp / "r2ipa.07lRWQ"
+            nested_app = nested_ipa / "Payload" / "xthelper.app"
+            nested_app.mkdir(parents=True)
+            (nested_app / "bin").write_bytes(b"y" * 8192)
+
+            # Empty Payload without .app must NOT be flagged
+            empty_payload = fake_tmp / "not-an-ipa" / "Payload"
+            empty_payload.mkdir(parents=True)
+            (empty_payload / "readme.txt").write_text("hi", encoding="utf-8")
+
+            res = cleanup_run.audit_state_root(
+                state_root,
+                apply=True,
+                jail_root=jail,
+                tmp_root=fake_tmp,
+            )
+            stray = res["stray_tmp_ipa_unpacks"]
+            self.assertEqual([item["name"] for item in stray], ["r2ipa.07lRWQ", "Payload"])
+            self.assertEqual(stray[0]["app_bundles"], ["xthelper.app"])
+            self.assertEqual(stray[1]["app_bundles"], ["RootApp.app"])
+            # Must NEVER auto-delete out-of-jail directories even when apply=True
+            self.assertTrue(root_payload.exists())
+            self.assertTrue(nested_ipa.exists())
 
 
 if __name__ == "__main__":

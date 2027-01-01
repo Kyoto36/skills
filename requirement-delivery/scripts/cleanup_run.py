@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 PROTECTED_TMP_SUBDIRS = {"shards", "combo-workspaces"}
-SKIP_STATE_ROOT_DIRS = {"scripts", "device-locks"}
+SKIP_STATE_ROOT_DIRS = {"scripts", "device-locks", "repo-gotchas"}
 TERMINAL_STAGES = {"completed", "aborted"}
 OVERSIZED_THRESHOLD_BYTES = 5 * 1024 * 1024
 OVERSIZED_TMP_DIR_BYTES = 50 * 1024 * 1024
@@ -1254,6 +1254,66 @@ def _find_stray_tmp_derived_data(tmp_root: Path, jail_root: Path, *, now: float)
     return found
 
 
+def _find_stray_tmp_ipa_unpacks(tmp_root: Path, jail_root: Path, *, now: float) -> List[Dict[str, Any]]:
+    """Read-only scan for escaped IPA unpack directories directly under `/tmp` outside `/tmp/rd-scratch/`.
+
+    Matches either `/tmp/Payload/*.app` or `/tmp/<dir>/Payload/*.app`.
+    NEVER auto-deletes out-of-jail directories; surfaces them in `audit_state_root()` so operators
+    and nightly audits detect IPA unpack residuals (e.g. `/tmp/r2ipa.*`, `/tmp/Payload`).
+    """
+    if not tmp_root.is_dir():
+        return []
+    found: List[Dict[str, Any]] = []
+    try:
+        jail_res = jail_root.resolve()
+    except OSError:
+        jail_res = jail_root
+    for child in sorted(tmp_root.iterdir()):
+        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+            continue
+        try:
+            child_res = child.resolve()
+        except OSError:
+            continue
+        if child_res == jail_res:
+            continue
+        payload_dir: Optional[Path] = None
+        try:
+            if child.name == "Payload":
+                payload_dir = child
+            else:
+                cand = child / "Payload"
+                if cand.is_dir() and not cand.is_symlink():
+                    payload_dir = cand
+        except OSError:
+            continue
+        if payload_dir is None:
+            continue
+        try:
+            app_bundles = sorted(
+                p.name
+                for p in payload_dir.iterdir()
+                if p.name.endswith(".app") and p.is_dir() and not p.is_symlink()
+            )
+        except OSError:
+            continue
+        if not app_bundles:
+            continue
+        sz, cnt = _path_size_and_count(child)
+        newest = _dir_newest_mtime(child)
+        age_days = round(max(0.0, (now - newest) / 86400.0), 2) if newest else 0.0
+        found.append({
+            "name": child.name,
+            "path": str(child),
+            "app_bundles": app_bundles[:5],
+            "size_mb": round(sz / (1024 * 1024), 2),
+            "file_count": cnt,
+            "age_days": age_days,
+        })
+    found.sort(key=lambda x: x["size_mb"], reverse=True)
+    return found
+
+
 def audit_state_root(
     state_root: Path,
     *,
@@ -1376,6 +1436,7 @@ def audit_state_root(
     )
     effective_tmp_root = (tmp_root or effective_jail.parent).expanduser().resolve()
     stray_tmp_derived_data = _find_stray_tmp_derived_data(effective_tmp_root, effective_jail, now=now)
+    stray_tmp_ipa_unpacks = _find_stray_tmp_ipa_unpacks(effective_tmp_root, effective_jail, now=now)
 
     return {
         "event": "cleanup_state_root",
@@ -1390,6 +1451,7 @@ def audit_state_root(
         "deleted_mb": round(total_deleted / (1024 * 1024), 2),
         "scratch_audit": scratch_audit,
         "stray_tmp_derived_data": stray_tmp_derived_data,
+        "stray_tmp_ipa_unpacks": stray_tmp_ipa_unpacks,
         "attention_runs": attention_runs,
         "runs": runs,
     }
