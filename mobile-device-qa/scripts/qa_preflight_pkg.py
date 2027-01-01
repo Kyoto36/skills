@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -29,11 +30,71 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _parse_version_tuple(name: str) -> tuple[int, ...]:
+    nums = re.findall(r"\d+", name)
+    return tuple(int(n) for n in nums) if nums else (0,)
+
+
+def _resolve_android_tool(name: str, sdk_root: Optional[Path] = None) -> Optional[str]:
+    """Locate Android SDK tools even when non-interactive shells omit build-tools/platform-tools."""
+    direct = shutil.which(name)
+    if direct:
+        return direct
+
+    roots: List[Path] = []
+    if sdk_root is not None:
+        roots.append(sdk_root)
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        env_val = os.environ.get(env_key)
+        if env_val:
+            roots.append(Path(env_val))
+    home = Path.home()
+    roots.extend([home / "Library/Android/sdk", home / "Android/Sdk"])
+
+    seen = set()
+    for root in roots:
+        resolved = root.expanduser()
+        if resolved in seen or not resolved.is_dir():
+            continue
+        seen.add(resolved)
+
+        candidates: List[Path] = [
+            resolved / "platform-tools" / name,
+            resolved / "cmdline-tools" / "latest" / "bin" / name,
+        ]
+        build_tools = resolved / "build-tools"
+        if build_tools.is_dir():
+            versions = sorted(
+                (p for p in build_tools.iterdir() if p.is_dir()),
+                key=lambda p: _parse_version_tuple(p.name),
+                reverse=True,
+            )
+            candidates.extend(p / name for p in versions)
+
+        for cand in candidates:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return str(cand)
+        if sdk_root is not None and resolved == sdk_root.expanduser():
+            break
+    return None
+
+
+def _derive_package_family_prefix(pkg_name: str) -> str:
+    """Derive a generic package prefix (e.g. com.liushuo.flowcard.redesign -> com.liushuo.flowcard)."""
+    parts = [p for p in pkg_name.split(".") if p]
+    if len(parts) >= 3:
+        return ".".join(parts[:3])
+    if len(parts) >= 2:
+        return ".".join(parts[:2])
+    return pkg_name
+
+
 def check_android_apk(
     pkg_path: Path,
     *,
     expected_package: Optional[str] = None,
     serial: Optional[str] = None,
+    sdk_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     errors: List[str] = []
     warnings: List[str] = []
@@ -46,8 +107,8 @@ def check_android_apk(
     info["size_mb"] = round(pkg_path.stat().st_size / (1024 * 1024), 2)
     info["sha256"] = _sha256_file(pkg_path)
 
-    # Signature check via apksigner if available, else ZIP META-INF presence
-    apksigner = shutil.which("apksigner")
+    # Signature check via apksigner if available (PATH or Android SDK), else ZIP META-INF presence
+    apksigner = _resolve_android_tool("apksigner", sdk_root=sdk_root)
     if apksigner:
         sig = subprocess.run([apksigner, "verify", "--verbose", str(pkg_path)], capture_output=True, text=True, timeout=30)
         info["signature_verified"] = sig.returncode == 0
@@ -60,14 +121,14 @@ def check_android_apk(
             has_sig = any(n.startswith("META-INF/") and n.endswith((".RSA", ".DSA", ".EC")) for n in names)
             info["signature_verified"] = has_sig
             if not has_sig:
-                warnings.append("apksigner not on PATH and no v1 META-INF signature found (verify v2/v3 signing).")
+                warnings.append("apksigner not found on PATH or Android SDK and no v1 META-INF signature found (verify v2/v3 signing).")
         except zipfile.BadZipFile:
             errors.append("Corrupted APK zip archive.")
 
     # Extract package id & version via apkanalyzer or aapt2 if installed
     pkg_name = version_name = version_code = None
-    apkanalyzer = shutil.which("apkanalyzer")
-    aapt2 = shutil.which("aapt2")
+    apkanalyzer = _resolve_android_tool("apkanalyzer", sdk_root=sdk_root)
+    aapt2 = _resolve_android_tool("aapt2", sdk_root=sdk_root)
     if apkanalyzer:
         s = subprocess.run([apkanalyzer, "apk", "summary", str(pkg_path)], capture_output=True, text=True, timeout=20)
         if s.returncode == 0 and s.stdout.strip():
@@ -84,15 +145,19 @@ def check_android_apk(
     if expected_package and pkg_name and pkg_name != expected_package:
         errors.append(f"Package mismatch: APK is {pkg_name!r}, expected {expected_package!r}.")
 
-    # Check if connected Android device already has another variant installed (login session preservation check)
-    if serial and pkg_name:
-        pm = subprocess.run(["adb", "-s", serial, "shell", "pm list packages xteink"], capture_output=True, text=True, timeout=10)
+    # Check if connected Android device already has a related variant installed (session preservation & ROM install-prompt guard)
+    adb = _resolve_android_tool("adb", sdk_root=sdk_root)
+    if serial and pkg_name and adb:
+        family_prefix = _derive_package_family_prefix(pkg_name)
+        pm = subprocess.run([adb, "-s", serial, "shell", f"pm list packages {family_prefix}"], capture_output=True, text=True, timeout=10)
         installed = [ln.replace("package:", "").strip() for ln in pm.stdout.splitlines() if ln.startswith("package:")]
-        info["device_installed_xteink"] = installed
+        info["device_installed_related"] = installed
+        if "xteink" in family_prefix:
+            info["device_installed_xteink"] = installed
         if installed and pkg_name not in installed:
             warnings.append(
                 f"Target package {pkg_name!r} is NOT yet installed on {serial} (existing: {installed}); "
-                "fresh install will lack existing login session — verify this is the intended variant."
+                "fresh install loses existing session and may trigger an interactive OEM (e.g. ColorOS) install-confirmation prompt when unattended — prefer in-place `install -r` with the same package & signing cert."
             )
 
     return {"ok": not errors, "errors": errors, "warnings": warnings, **info}

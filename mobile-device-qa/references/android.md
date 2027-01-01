@@ -23,6 +23,7 @@ shasum -a 256 "$QA_APK"
 
 - 获授权安装时，先核对目标包名、签名兼容性、Android 用户与版本。若替换会影响个人或共享环境，改用专用测试机或测试包名（同一包名在不同工作资料间共享 APK 版本，数据各自隔离）。[Android 工作资料说明](https://developer.android.com/work/guide)
 - 兼容单包统一用 `adb install -r` 原位覆盖安装以保留本地数据（注意升级后 App 自身可能迁移数据或令会话失效）。遇签名不匹配、需降级或包名不一致时立即停下上报，**严禁在普通重试中自动卸载或清数据**（卸载/清数据需单独授权）。
+- **国产 ROM（ColorOS 等）无人值守防弹窗纪律**：首次安装新包名变体（如 `.redesign`）或 `connectedAndroidTest` 的无桌面图标 `*.test` APK 会弹出系统安全确认页（如 `InstallGuideActivity`）并挂起 `adb` 队列。操作者不在手机前时严禁运行 `connectedAndroidTest` 或临时切换新包名；应复用机上已安装包名与同签名证书，加限时（如 25s）执行 `adb -s "$QA_SERIAL" install -r` 免弹窗原位覆盖。自动化 UI/功能回归优先跑宿主机 Robolectric + Compose UI Test；无桌面图标快照辅助包（如 `Agent Device Snapshot Helper`）仅在操作者在手机前时一次性放行安装。
 - 设置已确认的 `QA_ANDROID_USER` 与候选包名 `QA_PACKAGE`，安装后通过 `pm path` 核对已装 `base.apk` 路径，拉取至受控本地目录 `QA_PRIVATE_DIR` 与候选包比对字节（若设备限制读取 APK 则记录包版本证据并标明字节比对未验证；Split APK 需逐个分片核验）。
 
 ```sh

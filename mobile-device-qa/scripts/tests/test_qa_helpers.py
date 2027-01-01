@@ -434,6 +434,47 @@ class PreflightPkgTests(unittest.TestCase):
                 self.assertFalse(res_bad_udid["ok"])
                 self.assertTrue(any("NOT provisioned" in e for e in res_bad_udid["errors"]))
 
+    def test_android_preflight_discovers_sdk_build_tools_and_warns_new_package_suffix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk_path = root / "app-debug.apk"
+            with zipfile.ZipFile(apk_path, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"dummy")
+            sdk = root / "sdk"
+            bt36 = sdk / "build-tools" / "36.0.0"
+            pt = sdk / "platform-tools"
+            bt36.mkdir(parents=True)
+            pt.mkdir(parents=True)
+            for tool in (bt36 / "apksigner", bt36 / "aapt2", pt / "adb"):
+                tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                tool.chmod(0o755)
+
+            def _fake_run(cmd, **_kwargs):
+                exe = Path(cmd[0]).name
+                if exe == "apksigner":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="Verifies\n", stderr="")
+                if exe == "aapt2":
+                    out = "package: name='com.liushuo.flowcard.redesign' versionCode='5' versionName='1.1.3'\n"
+                    return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+                if exe == "adb":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="package:com.liushuo.flowcard\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected")
+
+            with mock.patch.object(qa_preflight_pkg.shutil, "which", return_value=None), \
+                 mock.patch.object(qa_preflight_pkg.subprocess, "run", side_effect=_fake_run):
+                res = qa_preflight_pkg.check_android_apk(
+                    apk_path,
+                    serial="TESTSERIAL",
+                    sdk_root=sdk,
+                )
+            self.assertTrue(res["ok"], res)
+            self.assertTrue(res["signature_verified"])
+            self.assertEqual(res["package_name"], "com.liushuo.flowcard.redesign")
+            self.assertEqual(res["version_name"], "1.1.3")
+            self.assertEqual(res["version_code"], "5")
+            self.assertEqual(res["device_installed_related"], ["com.liushuo.flowcard"])
+            self.assertTrue(any("ColorOS" in w for w in res["warnings"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
