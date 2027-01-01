@@ -31,6 +31,10 @@ DEFAULT_IGNORED_CONFIG_FILES: Tuple[str, ...] = (
     "android/local.properties",
     "ohos/local.properties",
     "ohos/local-debug-signing.json5",
+    "ohos/*.p7b",
+    "ohos/*.p12",
+    "ohos/*.cer",
+    "ohos/signing/*",
     ".flutter-sdk",
 )
 
@@ -69,6 +73,22 @@ def _is_git_ignored(repo_root: Path, rel_path: str) -> bool:
     return res.returncode == 0
 
 
+def _expand_ignored_candidates(src_root: Path, rel_candidates: List[str]) -> List[str]:
+    """展开含通配符的相对路径（如 ohos/*.p7b），同时保留普通相对路径。"""
+    expanded: List[str] = []
+    for raw in rel_candidates:
+        if any(ch in raw for ch in ("*", "?", "[")):
+            for matched in sorted(src_root.glob(raw)):
+                try:
+                    rel = matched.relative_to(src_root).as_posix()
+                except ValueError:
+                    continue
+                expanded.append(rel)
+        else:
+            expanded.append(raw)
+    return expanded
+
+
 def _passthrough_ignored_configs(
     source_repo: Path,
     wt_path: Path,
@@ -79,7 +99,7 @@ def _passthrough_ignored_configs(
     seen: set[str] = set()
     src_root = source_repo.resolve()
     dst_root = wt_path.resolve()
-    for rel in rel_candidates:
+    for rel in _expand_ignored_candidates(src_root, rel_candidates):
         if rel in seen:
             continue
         seen.add(rel)

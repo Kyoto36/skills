@@ -308,6 +308,30 @@ class ComboWorkspaceTests(unittest.TestCase):
         self.assertEqual(records[0]["worktree"], "/tmp/repo main")
         self.assertEqual(records[1]["branch"], "refs/heads/rd-combo-demo-repo-123")
 
+    def test_passthrough_gitignored_ohos_signing_p7b_glob(self):
+        ohos_repo = self.android
+        (ohos_repo / ".gitignore").write_text("ohos/*.p7b\n", encoding="utf-8")
+        self._git(ohos_repo, "add", ".gitignore")
+        self._git(
+            ohos_repo,
+            "-c", "user.name=tester", "-c", "user.email=tester@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ignore ohos p7b",
+        )
+        (ohos_repo / "ohos").mkdir(exist_ok=True)
+        (ohos_repo / "ohos" / "debug-profile.p7b").write_text("fake-p7b-cert", encoding="utf-8")
+
+        created = combo_workspace.create_combo_workspace(
+            run_dir=self.run_dir,
+            name="ohos-p7b-combo",
+            source_root=self.source_root,
+            writable_repos=["xtplushpaper"],
+        )
+        entry = created["writable_repos"][0]
+        wt_path = Path(entry["worktree_path"])
+        self.assertIn("ohos/debug-profile.p7b", entry["passthrough_ignored"])
+        self.assertEqual((wt_path / "ohos" / "debug-profile.p7b").read_text(encoding="utf-8"), "fake-p7b-cert")
+        self.assertEqual(self._git(wt_path, "status", "--porcelain"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
