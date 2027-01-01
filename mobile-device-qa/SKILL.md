@@ -11,7 +11,7 @@ description: Build, install, and verify authorized mobile app and e-ink firmware
 
 所有平台**优先调用本 Skill 内置脚本**（`scripts/`），严禁反复手拼裸 `adb shell input text` 输密码、盲猜硬编码坐标、或每次从零手搓临时 iOS `.pbxproj`：
 
-- **全端上机前包体检（抢锁前必跑）**：`python3 <skill_dir>/scripts/qa_preflight_pkg.py --platform <android|ios|ohos> --pkg <产物路径>`（iOS 原生支持 `.app` 与 `.ipa` 自动临时验签清理，禁止手动在 `/tmp` 解包留残留），确认离线包已产出、已签名非 unsigned、包名与待复用登录态匹配后再抢真机锁，消灭白占真机。
+- **全端上机前包体检与设备锁（抢锁前必跑）**：`python3 <skill_dir>/scripts/qa_preflight_pkg.py --platform <android|ios|ohos> --pkg <产物路径>`（iOS 原生支持 `.app` 与 `.ipa` 自动临时验签清理，禁止手动在 `/tmp` 解包留残留），确认离线包已产出、已签名非 unsigned、包名与待复用登录态匹配后再用 `python3 <skill_dir>/scripts/device_lock.py` 抢真机锁，消灭白占真机。
 - **Android**：Gradle 变体、ADB 覆盖安装、`scripts/android_qa_helper.py`（`uiautomator` 精确焦点点击 + Keychain/stdin 无损防乱码输入 + 长度校验 + 登录单次失败即熔断）。见 [Android](references/android.md)。
 - **iPhone**：签名 Release 主应用、**常驻预签名 `DeviceQARunner` + `scripts/ios_qa_helper.py`**（`preflight-worktree` 补齐 Pods/Flutter + JSON 计划驱动 `test-without-building` 秒级执行与命名 PNG 导出）。见 [iPhone](references/ios.md)。
 - **HarmonyOS**：Flutter/DevEco 签名 HAP、`scripts/ohos_qa_helper.py`（`dumpLayout` 文本/ID 定位点击、安全输入、原子截图）、隔离夹具及恢复普通包。见 [HarmonyOS](references/harmony.md)。
